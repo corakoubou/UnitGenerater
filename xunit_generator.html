@@ -26,7 +26,7 @@
 <p class="muted dependency-help">テストデータに使うクラスと、そのプロパティが参照するクラスを登録できます。</p>
 <div id="property-list"></div>
 <p id="property-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
-</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label><label for="record-layout">record の get / init</label><select id="record-layout"><option value="inline">一行</option><option value="multiline">複数行</option></select></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
+</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label><label><input type="checkbox" id="direct-record-data" checked> record のプロパティを直接参照</label><label for="record-layout">record の get / init</label><select id="record-layout"><option value="inline">一行</option><option value="multiline">複数行</option></select></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
 <div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストクラス全体</option><option value="methods">テストメソッド＋パラメーター</option><option value="method-only">テストメソッドのみ</option><option value="parameters">パラメーターのみ</option><option value="template">テンプレート出力</option><option value="analysis">分析結果</option></select></div>
 <div id="code-panel"><div class="bar"><button id="copy">コピー</button><button class="secondary" id="save">.cs 保存</button><span id="msg" class="muted"></span></div><div id="full-code"><label for="out">生成された C#（編集可能）</label><textarea id="out" spellcheck="false"></textarea></div>
 <div id="method-code" hidden><label for="out-methods">既存のテストクラスに貼り付けるコード（編集可能）</label><textarea id="out-methods" spellcheck="false"></textarea><p class="muted">貼り付け先のクラスで <code>_output</code> と必要な <code>using</code> を用意してください。</p></div><div id="method-only-code" hidden><label for="out-method-only">テストメソッド（編集可能）</label><textarea id="out-method-only" spellcheck="false"></textarea><p class="muted">テストデータは「パラメーターのみ」からコピーできます。</p></div>
@@ -519,10 +519,12 @@ function generateTest(method, calls, kind, propertyClasses) {
     const signature = useRecord
         ? recordName + ' ' + recordParameter
         : args.map(argument => argument.type + ' ' + argument.name).join(', ');
+    const useDirectProperties = useRecord && $('direct-record-data').checked;
+    const value = name => useDirectProperties ? recordParameter + '.' + name : name;
     const caseValue = useRecord ? recordParameter + '.testCase' : 'testCase';
     output += '    public ' + (isAsync ? 'async Task ' : 'void ') + name + '(' + signature + ')\n'
         + '    {\n        _output.WriteLine(' + caseValue + ');\n';
-    if (useRecord && args.length > 1) {
+    if (useRecord && !useDirectProperties && args.length > 1) {
         output += '\n' + args.slice(1).map(argument =>
             '        var ' + argument.name + ' = ' + recordParameter + '.' + argument.name + ';\n').join('');
     }
@@ -536,7 +538,7 @@ function generateTest(method, calls, kind, propertyClasses) {
     for (const {call, valueName, type} of setups) {
         let setup = call.dependency.name + 'Mock.Setup(x => x.' + call.name + '(' + mockArguments(call) + '))';
         if (type) {
-            setup += (asyncType(call.type) ? '.ReturnsAsync(' : '.Returns(') + valueName + ')';
+            setup += (asyncType(call.type) ? '.ReturnsAsync(' : '.Returns(') + value(valueName) + ')';
         } else if (asyncType(call.type)) {
             setup += '.Returns(' + taskName(call.type) + '.CompletedTask)';
         }
@@ -547,18 +549,18 @@ function generateTest(method, calls, kind, propertyClasses) {
         output += '        var target = new ' + cls + '(' + constructorArgs.join(', ') + ');\n';
     }
     output += '\n        ' + (isReturnTest ? 'var actual = ' : '') + (isAsync ? 'await ' : '')
-        + (method.static ? cls : 'target') + '.' + method.name + '(' + inputs.map(argument => argument.name).join(', ') + ');\n\n';
+        + (method.static ? cls : 'target') + '.' + method.name + '(' + inputs.map(argument => value(argument.name)).join(', ') + ');\n\n';
     if (isReturnTest) {
         output += '        ' + ($('json').checked
-            ? 'Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual));'
-            : 'Assert.Equal(expected, actual);') + '\n';
+            ? 'Assert.Equal(JsonSerializer.Serialize(' + value('expected') + '), JsonSerializer.Serialize(actual));'
+            : 'Assert.Equal(' + value('expected') + ', actual);') + '\n';
     } else {
         for (const {call, countName, expectedArguments} of setups) {
             const verify = '        ' + call.dependency.name + 'Mock.Verify(x => x.' + call.name + '(';
-            const times = '), Times.Exactly(' + countName + '));\n';
+            const times = '), Times.Exactly(' + value(countName) + '));\n';
             output += verify + mockArguments(call) + times;
             if (expectedArguments.length) {
-                output += verify + expectedArguments.map(argument => argument.name).join(', ') + times;
+                output += verify + expectedArguments.map(argument => value(argument.name)).join(', ') + times;
             }
         }
     }
