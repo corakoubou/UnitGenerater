@@ -30,6 +30,7 @@
 <label for="output-template">出力テンプレート</label>
 <p class="muted">差し込む位置に <code>{@テストクラス}</code>、<code>{@テストメソッドとパラメーター}</code>、<code>{@テストメソッド}</code>、または <code>{@パラメーター}</code> を記入してください。</p>
 <textarea id="output-template" spellcheck="false">{@テストメソッドとパラメーター}</textarea>
+<p id="template-storage" class="muted" role="status">このブラウザーに自動保存されます</p>
 <label for="out-template">差し込み結果</label><textarea id="out-template" spellcheck="false" readonly></textarea>
 </div>
 <p class="muted">簡易構文解析版。期待値・テストケース・分岐ごとの呼び出し回数は TODO を確認して修正してください。複雑な構文、EF Core、static依存、オーバーロード等は手動調整が必要です。</p></div>
@@ -523,7 +524,25 @@ function renderTemplate() {
         return mode ? outputEditor(mode).value.trimEnd() : token;
     });
 }
-$('output-template').oninput = renderTemplate;
+const templateStorageKey = 'unitgenerater.output-template.v1';
+try {
+    const savedTemplate = localStorage.getItem(templateStorageKey);
+    if (savedTemplate !== null) {
+        $('output-template').value = savedTemplate;
+        $('template-storage').textContent = 'このブラウザーに保存済み';
+    }
+} catch {
+    $('template-storage').textContent = '保存済みのテンプレートを読み込めませんでした';
+}
+$('output-template').oninput = () => {
+    try {
+        localStorage.setItem(templateStorageKey, $('output-template').value);
+        $('template-storage').textContent = 'このブラウザーに保存済み';
+    } catch {
+        $('template-storage').textContent = 'ブラウザーに保存できませんでした';
+    }
+    renderTemplate();
+};
 
 const dependencySources = sourceRegistry({
     prefix: 'dependency',
