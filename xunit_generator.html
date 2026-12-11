@@ -10,7 +10,13 @@ const $=id=>document.getElementById(id);let cls='',ctor=[],methods=[],interfaces
 let scannedSource;
 function split(s){let a=[],d=0,b='';for(const c of s){if('<([{'.includes(c))d++;if('>)]}'.includes(c))d--;if(c===','&&d===0){a.push(b.trim());b=''}else b+=c}if(b.trim())a.push(b.trim());return a}
 function params(s){return split(s).map(p=>{let q=p.split('=')[0].trim().match(/^(.*?)\s+(@?\w+)$/);return q?{type:q[1].replace(/^(params|in|out|ref)\s+/,''),name:q[2]}:null}).filter(Boolean)}
-function clean(s){return s.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|@?"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])+'/g,m=>m.replace(/[^\n]/g, m.startsWith('/') ? ' ' : '\x01'))}
+function clean(source) {
+    // Preserve offsets and line breaks so analysis can display the original source.
+    return source.replace(/^[^\S\r\n]*#[^\S\r\n]*(?:region|endregion)\b[^\r\n]*|\/\*[\s\S]*?\*\/|\/\/[^\n]*|@?"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])+'/gm, match => {
+        const padding = match.startsWith('/') || match.trimStart().startsWith('#') ? ' ' : '\x01';
+        return match.replace(/[^\r\n]/g, padding);
+    });
+}
 function body(s,i){let d=1,j=i+1;for(;j<s.length&&d;j++){if(s[j]==='{')d++;if(s[j]==='}')d--}return s.slice(i+1,j-1)}
 function matchingDelimiter(source, start, open = '(', close = ')') {
     let depth = 0;
