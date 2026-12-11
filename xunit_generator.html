@@ -1,4 +1,4 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#out,#constructor-source{height:680px}#constructor-source{white-space:pre}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#out,#out-methods,#constructor-source{height:680px}#constructor-source{white-space:pre}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
 .dependencies{margin:18px 0;padding:14px 0;border-block:1px solid #374151}
 .dependency-heading,.dependency-card-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .dependency-heading h3{margin:0;font-size:14px}
@@ -16,8 +16,9 @@
 <div id="dependency-list"></div>
 <p id="dependency-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
 </div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
-<div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストコード</option><option value="analysis">分析結果</option></select></div>
-<div id="code-panel"><div class="bar"><button id="copy">コピー</button><button class="secondary" id="save">.cs 保存</button><span id="msg" class="muted"></span></div><label>生成された C#（編集可能）</label><textarea id="out" spellcheck="false"></textarea><p class="muted">簡易構文解析版。期待値・テストケース・分岐ごとの呼び出し回数は TODO を確認して修正してください。複雑な構文、EF Core、static依存、オーバーロード等は手動調整が必要です。</p></div>
+<div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストクラス全体</option><option value="methods">テストメソッド＋パラメーター</option><option value="analysis">分析結果</option></select></div>
+<div id="code-panel"><div class="bar"><button id="copy">コピー</button><button class="secondary" id="save">.cs 保存</button><span id="msg" class="muted"></span></div><div id="full-code"><label for="out">生成された C#（編集可能）</label><textarea id="out" spellcheck="false"></textarea></div>
+<div id="method-code" hidden><label for="out-methods">既存のテストクラスに貼り付けるコード（編集可能）</label><textarea id="out-methods" spellcheck="false"></textarea><p class="muted">貼り付け先のクラスで <code>_output</code> と必要な <code>using</code> を用意してください。</p></div><p class="muted">簡易構文解析版。期待値・テストケース・分岐ごとの呼び出し回数は TODO を確認して修正してください。複雑な構文、EF Core、static依存、オーバーロード等は手動調整が必要です。</p></div>
 <div id="analysis-panel" hidden>
 <label for="constructor-source">抽出したコンストラクター</label>
 <p id="constructor-range" class="muted" role="status">未分析</p>
@@ -382,16 +383,19 @@ function readDependencySignatures() {
 function generate() {
     readDependencySignatures();
     const selected = [...$('methods').querySelectorAll('input:checked')].map(checkbox => methods[Number(checkbox.value)]);
-    let output = 'using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n\n'
+    const classHeader = 'using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n\n'
         + '// TODO: 対象クラスの名前空間を using に追加\npublic class ' + cls + 'Tests\n{\n'
         + '    private readonly ITestOutputHelper _output;\n\n'
         + '    public ' + cls + 'Tests(ITestOutputHelper output)\n    {\n        _output = output;\n    }\n\n';
+    let testMembers = '';
     for (const method of selected) {
         const calls = method.static ? [] : dependencyCalls(method);
-        if ($('ret').checked && unwrap(method.type)) output += generateTest(method, calls, 'ReturnValue');
-        if ($('count').checked && calls.length) output += generateTest(method, calls, 'CallCount');
+        if ($('ret').checked && unwrap(method.type)) testMembers += generateTest(method, calls, 'ReturnValue');
+        if ($('count').checked && calls.length) testMembers += generateTest(method, calls, 'CallCount');
     }
-    $('out').value = output + '}\n';
+    $('out').value = classHeader + testMembers + '}\n';
+    $('out-methods').value = testMembers.trimEnd() + (testMembers ? '\n' : '');
+    $('msg').textContent = '';
 }
 restoreDependencies();
 $('add-dependency').onclick = () => {
@@ -399,8 +403,13 @@ $('add-dependency').onclick = () => {
     saveDependencies();
 };
 $('result-mode').onchange = () => {
-    const showAnalysis = $('result-mode').value === 'analysis';
+    const mode = $('result-mode').value;
+    const showAnalysis = mode === 'analysis';
     $('code-panel').hidden = showAnalysis;
+    $('full-code').hidden = mode === 'methods';
+    $('method-code').hidden = mode !== 'methods';
+    $('save').hidden = mode !== 'code';
+    $('msg').textContent = '';
     $('analysis-panel').hidden = !showAnalysis;
     if (showAnalysis && scannedSource !== $('src').value) scan();
 };
@@ -420,5 +429,20 @@ $('scan').onclick=scan;$('gen').onclick=()=>{if(!methods.length)scan();if(method
     }
     scan();
     generate();
-};$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('out').value);$('msg').textContent='コピーしました'}catch{$('out').select();$('msg').textContent=document.execCommand('copy')?'コピーしました':'Ctrl+C でコピーしてください'}};$('save').onclick=()=>{let u=URL.createObjectURL(new Blob([$('out').value],{type:'text/plain'})),a=document.createElement('a');a.href=u;a.download=(cls||'Generated')+'Tests.cs';a.click();URL.revokeObjectURL(u)};
+};
+$('copy').onclick = async () => {
+    const editor = $('result-mode').value === 'methods' ? $('out-methods') : $('out');
+    if (!editor.value) {
+        $('msg').textContent = 'コピーするコードがありません';
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(editor.value);
+        $('msg').textContent = 'コピーしました';
+    } catch {
+        editor.select();
+        $('msg').textContent = document.execCommand('copy') ? 'コピーしました' : 'Ctrl+C でコピーしてください';
+    }
+};
+$('save').onclick=()=>{let u=URL.createObjectURL(new Blob([$('out').value],{type:'text/plain'})),a=document.createElement('a');a.href=u;a.download=(cls||'Generated')+'Tests.cs';a.click();URL.revokeObjectURL(u)};
 </script></html>
