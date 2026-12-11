@@ -129,6 +129,27 @@ function scan() {
     $('status').textContent = cls + ' / ' + methods.length + ' メソッド / ' + ctor.length + ' コンストラクタ引数';
 }
 
+function argumentTypes(method, invocationStart, argumentsList) {
+    const scopes = [new Map(method.args.map(({name, type}) => [name, type]))];
+    const prefix = method.body.slice(0, invocationStart);
+    const declarations = /[{}]|(?:^|(?<=[;{}]))\s*(?:const\s+)?((?:global::)?@?[A-Za-z_]\w*(?:\s*\.\s*@?[A-Za-z_]\w*)*(?:\s*<[^;={}()]+>)?(?:\s*(?:\?|\[,*\]))*)\s+(@?\w+)\s*(?==(?!=|>)|;|,)/g;
+    for (const entry of prefix.matchAll(declarations)) {
+        const [token, type, name] = entry;
+        if (token === '{') {
+            scopes.push(new Map());
+        } else if (token === '}') {
+            scopes.pop();
+        } else if (!/^(?:return|throw|yield|await|goto|case)$/.test(type)) {
+            scopes.at(-1).set(name, type === 'var' ? 'undefined' : type);
+        }
+    }
+    return argumentsList.map(argument => {
+        const variable = argument.match(/^(?:@?\w+\s*:\s*)?(@?\w+)$/)?.[1];
+        const scope = scopes.findLast(scope => scope.has(variable));
+        return {type: scope?.get(variable) ?? 'undefined'};
+    });
+}
+
 function dependencyCalls(method) {
     const calls = [];
     for (const dependency of ctor) {
@@ -139,16 +160,15 @@ function dependencyCalls(method) {
             const end = matchingDelimiter(method.body, start);
             if (end < 0) continue;
             // Masked literals must still occupy an argument slot.
-            const argumentsText = method.body.slice(start + 1, end);
-            const arity = split(argumentsText).length;
+            const argumentsList = split(method.body.slice(start + 1, end));
             const name = invocation[2];
-            const key = name + '/' + arity;
+            const candidates = (interfaces[dependency.type.split('.').at(-1)] || [])
+                .filter(signature => signature.name === name && signature.args.length === argumentsList.length);
+            const signature = candidates.length === 1 ? candidates[0] : null;
+            const args = signature ? signature.args : argumentTypes(method, invocation.index, argumentsList);
+            const key = JSON.stringify([name, ...args.map(argument => argument.type)]);
             if (seen.has(key)) continue;
             seen.add(key);
-            const candidates = (interfaces[dependency.type.split('.').at(-1)] || [])
-                .filter(signature => signature.name === name && signature.args.length === arity);
-            const signature = candidates.length === 1 ? candidates[0] : null;
-            const args = signature ? signature.args : Array.from({length: arity}, () => ({type: 'undefined'}));
             const type = signature?.type ?? 'undefined';
             calls.push({dependency, name, type, args});
         }
