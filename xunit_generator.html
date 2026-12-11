@@ -457,24 +457,30 @@ function generateTest(method, calls, kind, propertyClasses) {
     const suffix = isReturnTest ? '戻り値テスト' : '呼び出し回数テスト';
     const display = method.name + 'の' + suffix;
     const name = method.name + '_' + kind + 'Test';
-    const args = [{type: 'string', name: 'testCase'}, ...method.args];
-    const usedNames = new Set([...args.map(argument => argument.name), 'expected']);
+    const usedNames = new Set(['testCase', 'expected', 'actual', 'target', ...ctor.map(dependency => dependency.name.replace(/^@/, '') + 'Mock')]);
+    function reserveName(baseName) {
+        let name = baseName;
+        for (let suffix = 2; usedNames.has(name); suffix++) name = baseName + '_' + suffix;
+        usedNames.add(name);
+        return name;
+    }
+    const inputs = method.args.map(argument => ({
+        type: argument.type,
+        name: reserveName('input_' + argument.name.replace(/^@/, ''))
+    }));
+    const args = [{type: 'string', name: 'testCase'}, ...inputs];
     const setups = calls.map((call, index) => {
         const type = unwrap(call.type);
-        const baseName = 'returnData_' + call.name;
-        let valueName = baseName;
-        for (let suffix = 2; usedNames.has(valueName); suffix++) valueName = baseName + '_' + suffix;
-        if (type) {
-            usedNames.add(valueName);
-            args.push({type, name: valueName});
-        }
-        let countName = 'expectedCallCount' + index;
-        while (usedNames.has(countName)) countName += '_';
-        if (!isReturnTest) {
-            usedNames.add(countName);
-            args.push({type: 'int', name: countName});
-        }
-        return {call, valueName, countName, type};
+        const valueName = type ? reserveName('returnData_' + call.name) : '';
+        if (type) args.push({type, name: valueName});
+
+        const countName = isReturnTest ? '' : reserveName('expectedCallCount' + index);
+        const expectedArguments = isReturnTest ? [] : call.args.map((argument, argumentIndex) => ({
+            type: argument.type,
+            name: reserveName('expectedArg_' + call.name + '_' + (argument.name?.replace(/^@/, '') ?? (argumentIndex + 1)))
+        }));
+        if (!isReturnTest) args.push({type: 'int', name: countName}, ...expectedArguments);
+        return {call, valueName, countName, type, expectedArguments};
     });
     if (isReturnTest) args.push({type: unwrap(method.type), name: 'expected'});
 
@@ -509,8 +515,7 @@ function generateTest(method, calls, kind, propertyClasses) {
     let output = '';
     const isAsync = asyncType(method.type);
     let recordParameter = 'testData';
-    const argumentNames = new Set(args.map(argument => argument.name.replace(/^@/, '')));
-    while (argumentNames.has(recordParameter)) recordParameter += '_';
+    while (usedNames.has(recordParameter)) recordParameter += '_';
     const signature = useRecord
         ? recordName + ' ' + recordParameter
         : args.map(argument => argument.type + ' ' + argument.name).join(', ');
@@ -542,15 +547,19 @@ function generateTest(method, calls, kind, propertyClasses) {
         output += '        var target = new ' + cls + '(' + constructorArgs.join(', ') + ');\n';
     }
     output += '\n        ' + (isReturnTest ? 'var actual = ' : '') + (isAsync ? 'await ' : '')
-        + (method.static ? cls : 'target') + '.' + method.name + '(' + method.args.map(argument => argument.name).join(', ') + ');\n\n';
+        + (method.static ? cls : 'target') + '.' + method.name + '(' + inputs.map(argument => argument.name).join(', ') + ');\n\n';
     if (isReturnTest) {
         output += '        ' + ($('json').checked
             ? 'Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual));'
             : 'Assert.Equal(expected, actual);') + '\n';
     } else {
-        for (const {call, countName} of setups) {
-            output += '        ' + call.dependency.name + 'Mock.Verify(x => x.' + call.name + '('
-                + mockArguments(call) + '), Times.Exactly(' + countName + '));\n';
+        for (const {call, countName, expectedArguments} of setups) {
+            const verify = '        ' + call.dependency.name + 'Mock.Verify(x => x.' + call.name + '(';
+            const times = '), Times.Exactly(' + countName + '));\n';
+            output += verify + mockArguments(call) + times;
+            if (expectedArguments.length) {
+                output += verify + expectedArguments.map(argument => argument.name).join(', ') + times;
+            }
         }
     }
     const methodBody = output + '    }\n\n';
