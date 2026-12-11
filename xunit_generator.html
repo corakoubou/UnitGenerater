@@ -15,6 +15,9 @@
 .dependency-card textarea{display:block;margin:10px 0 8px;min-height:120px}
 .dependency-card-actions{justify-content:flex-end}
 .dependency-card-actions button,#add-dependency{padding:6px 10px}
+.template-controls{margin-top:12px}
+.template-controls label{margin:0}
+#template-select{width:auto;max-width:100%}
 </style><header><h1>xUnit / Moq テストコード生成</h1><span class="muted">C# ソースからテストのひな形を生成 · ローカル処理</span></header><main><section><h2>01 / ソースコード</h2><label>テスト対象クラス（Service / Repository / ViewModel）</label><textarea id="src" placeholder="public class UserService { ... }"></textarea><div class="dependencies" aria-labelledby="dependency-heading">
 <div class="dependency-heading"><h3 id="dependency-heading">依存先コード <span class="muted">任意</span></h3><button type="button" class="secondary" id="add-dependency">＋ 入力欄を追加</button></div>
 <p class="muted dependency-help">コンストラクターで受け取る型のコードを貼り付けてください。型名をクリックすると入力欄を開閉できます。</p>
@@ -32,6 +35,13 @@
 <div id="method-code" hidden><label for="out-methods">既存のテストクラスに貼り付けるコード（編集可能）</label><textarea id="out-methods" spellcheck="false"></textarea><p class="muted">貼り付け先のクラスで <code>_output</code> と必要な <code>using</code> を用意してください。</p></div><div id="method-only-code" hidden><label for="out-method-only">テストメソッド（編集可能）</label><textarea id="out-method-only" spellcheck="false"></textarea><p class="muted">テストデータは「パラメーターのみ」からコピーできます。</p></div>
 <div id="parameter-code" hidden><label for="out-parameters">テストデータ（編集可能）</label><textarea id="out-parameters" spellcheck="false"></textarea><p class="muted"><code>MemberData</code> のデータ定義はクラス内に、<code>InlineData</code> は対応するメソッドの <code>Theory</code> 属性の下に貼り付けてください。</p></div>
 <div id="template-code" hidden>
+<div class="bar template-controls">
+<label for="template-select">登録済みテンプレート</label>
+<select id="template-select"></select>
+<button type="button" class="secondary" id="add-template">＋ 新規登録</button>
+<button type="button" class="secondary" id="delete-template">削除</button>
+</div>
+<label for="template-name">テンプレート名</label><input id="template-name" type="text" autocomplete="off">
 <label for="output-template">出力テンプレート</label>
 <p class="muted">差し込む位置に <code>{@テストクラス}</code>、<code>{@テストメソッドとパラメーター}</code>、<code>{@テストメソッド}</code>、または <code>{@パラメーター}</code> を記入してください。</p>
 <textarea id="output-template" spellcheck="false">{@テストメソッドとパラメーター}</textarea>
@@ -632,25 +642,94 @@ function renderTemplate() {
         return mode ? outputEditor(mode).value.trimEnd() : token;
     });
 }
-const templateStorageKey = 'unitgenerater.output-template.v1';
-try {
-    const savedTemplate = localStorage.getItem(templateStorageKey);
-    if (savedTemplate !== null) {
-        $('output-template').value = savedTemplate;
-        $('template-storage').textContent = 'このブラウザーに保存済み';
-    }
-} catch {
-    $('template-storage').textContent = '保存済みのテンプレートを読み込めませんでした';
-}
-$('output-template').oninput = () => {
+const templateStorageKey = 'unitgenerater.output-templates.v2';
+const previousTemplateStorageKey = 'unitgenerater.output-template.v1';
+const defaultTemplate = $('output-template').defaultValue;
+let templates = [{name: 'テンプレート 1', text: defaultTemplate}];
+let selectedTemplate = 0;
+
+function saveTemplates() {
     try {
-        localStorage.setItem(templateStorageKey, $('output-template').value);
+        localStorage.setItem(templateStorageKey, JSON.stringify({templates, selectedTemplate}));
         $('template-storage').textContent = 'このブラウザーに保存済み';
     } catch {
         $('template-storage').textContent = 'ブラウザーに保存できませんでした';
     }
+}
+
+try {
+    const saved = localStorage.getItem(templateStorageKey);
+    if (saved !== null) {
+        const state = JSON.parse(saved);
+        if (Array.isArray(state?.templates) && state.templates.length &&
+            state.templates.every(template => typeof template?.name === 'string' && typeof template.text === 'string')) {
+            templates = state.templates;
+            if (Number.isInteger(state.selectedTemplate) && templates[state.selectedTemplate]) {
+                selectedTemplate = state.selectedTemplate;
+            }
+            $('template-storage').textContent = 'このブラウザーに保存済み';
+        }
+    } else {
+        const previous = localStorage.getItem(previousTemplateStorageKey);
+        if (previous !== null) {
+            templates[0].text = previous;
+            saveTemplates();
+        }
+    }
+} catch {
+    $('template-storage').textContent = '保存済みのテンプレートを読み込めませんでした';
+}
+
+function showSelectedTemplate() {
+    const picker = $('template-select');
+    picker.replaceChildren(...templates.map(template => new Option(template.name)));
+    picker.selectedIndex = selectedTemplate;
+    const template = templates[selectedTemplate];
+    $('template-name').value = template.name;
+    $('output-template').value = template.text;
+    $('delete-template').disabled = templates.length === 1;
+    $('msg').textContent = '';
+    renderTemplate();
+}
+
+$('template-select').onchange = () => {
+    selectedTemplate = $('template-select').selectedIndex;
+    showSelectedTemplate();
+    saveTemplates();
+};
+$('add-template').onclick = () => {
+    let number = 1;
+    const names = new Set(templates.map(template => template.name));
+    while (names.has('テンプレート ' + number)) number++;
+    templates.push({name: 'テンプレート ' + number, text: defaultTemplate});
+    selectedTemplate = templates.length - 1;
+    showSelectedTemplate();
+    saveTemplates();
+    $('template-name').focus();
+    $('template-name').select();
+};
+$('delete-template').onclick = () => {
+    if (templates.length === 1 || !confirm('「' + templates[selectedTemplate].name + '」を削除しますか？')) return;
+    templates.splice(selectedTemplate, 1);
+    selectedTemplate = Math.min(selectedTemplate, templates.length - 1);
+    showSelectedTemplate();
+    saveTemplates();
+};
+$('template-name').oninput = () => {
+    const name = $('template-name').value.trim() || '無題のテンプレート';
+    templates[selectedTemplate].name = name;
+    $('template-select').options[selectedTemplate].textContent = name;
+    saveTemplates();
+};
+$('template-name').onblur = () => {
+    $('template-name').value = templates[selectedTemplate].name;
+};
+$('output-template').oninput = () => {
+    templates[selectedTemplate].text = $('output-template').value;
+    saveTemplates();
     renderTemplate();
 };
+showSelectedTemplate();
 
 const dependencySources = sourceRegistry({
     prefix: 'dependency',
