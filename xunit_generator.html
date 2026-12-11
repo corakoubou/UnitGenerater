@@ -1,10 +1,10 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#code-panel textarea,#constructor-source{height:680px}#constructor-source{white-space:pre}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#code-panel textarea:not(#output-template),#constructor-source{height:680px}#constructor-source{white-space:pre}#record-layout{width:auto}#output-template{min-height:120px;height:140px}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
 .dependencies{margin:18px 0;padding:14px 0;border-block:1px solid #374151}
 .dependency-heading,.dependency-card-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .dependency-heading h3{margin:0;font-size:14px}
 .dependency-heading h3 span{margin-left:6px;font-weight:400}
 .dependency-help,#dependency-storage{margin:8px 0}
-#dependency-list{display:grid;gap:8px}
+#dependency-list,#property-list{display:grid;gap:8px}
 .dependency-card{min-width:0;background:#182235;border:1px solid #475569;border-radius:8px;padding:10px 12px}
 .dependency-card summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600;color:#dbeafe}
 .dependency-card textarea{display:block;margin:10px 0 8px;min-height:120px}
@@ -15,11 +15,23 @@
 <p class="muted dependency-help">コンストラクターで受け取る型のコードを貼り付けてください。型名をクリックすると入力欄を開閉できます。</p>
 <div id="dependency-list"></div>
 <p id="dependency-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
-</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
-<div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストクラス全体</option><option value="methods">テストメソッド＋パラメーター</option><option value="method-only">テストメソッドのみ</option><option value="parameters">パラメーターのみ</option><option value="analysis">分析結果</option></select></div>
+</div>
+<div class="dependencies" aria-labelledby="property-heading">
+<div class="dependency-heading"><h3 id="property-heading">プロパティクラス <span class="muted">任意</span></h3><button type="button" class="secondary" id="add-property">＋ クラスを登録</button></div>
+<p class="muted dependency-help">テストデータに使うクラスと、そのプロパティが参照するクラスを登録できます。</p>
+<div id="property-list"></div>
+<p id="property-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
+</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label><label for="record-layout">record の get / init</label><select id="record-layout"><option value="inline">一行</option><option value="multiline">複数行</option></select></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
+<div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストクラス全体</option><option value="methods">テストメソッド＋パラメーター</option><option value="method-only">テストメソッドのみ</option><option value="parameters">パラメーターのみ</option><option value="template">テンプレート出力</option><option value="analysis">分析結果</option></select></div>
 <div id="code-panel"><div class="bar"><button id="copy">コピー</button><button class="secondary" id="save">.cs 保存</button><span id="msg" class="muted"></span></div><div id="full-code"><label for="out">生成された C#（編集可能）</label><textarea id="out" spellcheck="false"></textarea></div>
 <div id="method-code" hidden><label for="out-methods">既存のテストクラスに貼り付けるコード（編集可能）</label><textarea id="out-methods" spellcheck="false"></textarea><p class="muted">貼り付け先のクラスで <code>_output</code> と必要な <code>using</code> を用意してください。</p></div><div id="method-only-code" hidden><label for="out-method-only">テストメソッド（編集可能）</label><textarea id="out-method-only" spellcheck="false"></textarea><p class="muted">テストデータは「パラメーターのみ」からコピーできます。</p></div>
 <div id="parameter-code" hidden><label for="out-parameters">テストデータ（編集可能）</label><textarea id="out-parameters" spellcheck="false"></textarea><p class="muted"><code>MemberData</code> のデータ定義はクラス内に、<code>InlineData</code> は対応するメソッドの <code>Theory</code> 属性の下に貼り付けてください。</p></div>
+<div id="template-code" hidden>
+<label for="output-template">出力テンプレート</label>
+<p class="muted">差し込む位置に <code>{@テストクラス}</code>、<code>{@テストメソッドとパラメーター}</code>、<code>{@テストメソッド}</code>、または <code>{@パラメーター}</code> を記入してください。</p>
+<textarea id="output-template" spellcheck="false">{@テストメソッドとパラメーター}</textarea>
+<label for="out-template">差し込み結果</label><textarea id="out-template" spellcheck="false" readonly></textarea>
+</div>
 <p class="muted">簡易構文解析版。期待値・テストケース・分岐ごとの呼び出し回数は TODO を確認して修正してください。複雑な構文、EF Core、static依存、オーバーロード等は手動調整が必要です。</p></div>
 <div id="analysis-panel" hidden>
 <label for="constructor-source">抽出したコンストラクター</label>
@@ -38,81 +50,91 @@ function clean(source) {
     });
 }
 function body(s,i){let d=1,j=i+1;for(;j<s.length&&d;j++){if(s[j]==='{')d++;if(s[j]==='}')d--}return s.slice(i+1,j-1)}
-const dependencyStorageKey = 'unitgenerater.dependency-sources.v1';
-
 function typeDeclarations(source) {
-    return source.matchAll(/\b(?:interface|class)\s+(@?\w+)[^{]*\{/g);
+    return source.matchAll(/\b(interface|class|record)\s+(?:class\s+|struct\s+)?(@?\w+)[^;{}]*\{/g);
 }
 
-function dependencyEditors() {
-    return [...$('dependency-list').querySelectorAll('textarea')];
-}
+function sourceRegistry({prefix, storageKey, placeholder, emptyName}) {
+    const list = $(prefix + '-list');
+    const status = $(prefix + '-storage');
+    const addButton = $('add-' + prefix);
+    let nextId = 0;
 
-function saveDependencies() {
-    try {
-        localStorage.setItem(dependencyStorageKey, JSON.stringify(dependencyEditors().map(editor => editor.value)));
-        $('dependency-storage').textContent = 'このブラウザーに保存済み';
-    } catch {
-        $('dependency-storage').textContent = 'ブラウザーに保存できませんでした';
+    function editors() {
+        return [...list.querySelectorAll('textarea')];
     }
-}
 
-let nextDependencyId = 0;
-function addDependency(source = '', open = true) {
-    const card = document.createElement('details');
-    card.className = 'dependency-card';
-    card.open = open;
-    const summary = document.createElement('summary');
-    const editor = document.createElement('textarea');
-    const id = 'dependency-source-' + ++nextDependencyId;
-    summary.id = id + '-name';
-    editor.id = id;
-    editor.value = source;
-    editor.placeholder = 'public interface IUserRepository { … }';
-    editor.spellcheck = false;
-    editor.wrap = 'off';
-    editor.setAttribute('aria-labelledby', summary.id);
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'secondary';
-    remove.textContent = 'この入力欄を削除';
-    const toolbar = document.createElement('div');
-    toolbar.className = 'dependency-card-actions';
-    toolbar.append(remove);
-    card.append(summary, editor, toolbar);
-
-    function updateName() {
-        const names = [...new Set([...typeDeclarations(clean(editor.value))].map(match => match[1]))];
-        summary.textContent = names.join(' / ') || (editor.value.trim() ? 'クラス・インターフェース名を検出できません' : '依存先コードを貼り付け');
-    }
-    editor.oninput = () => {
-        updateName();
-        saveDependencies();
-    };
-    remove.onclick = () => {
-        card.remove();
-        if (!dependencyEditors().length) addDependency();
-        saveDependencies();
-        $('add-dependency').focus();
-    };
-    updateName();
-    $('dependency-list').append(card);
-    return editor;
-}
-
-function restoreDependencies() {
-    try {
-        const saved = JSON.parse(localStorage.getItem(dependencyStorageKey) ?? '[]');
-        if (Array.isArray(saved)) {
-            for (const source of saved.filter(source => typeof source === 'string')) {
-                addDependency(source, !source.trim());
-            }
-            if (dependencyEditors().length) $('dependency-storage').textContent = 'このブラウザーに保存済み';
+    function save() {
+        try {
+            localStorage.setItem(storageKey, JSON.stringify(editors().map(editor => editor.value)));
+            status.textContent = 'このブラウザーに保存済み';
+        } catch {
+            status.textContent = 'ブラウザーに保存できませんでした';
         }
-    } catch {
-        $('dependency-storage').textContent = '保存済みの入力を読み込めませんでした';
     }
-    if (!dependencyEditors().length) addDependency();
+
+    function add(source = '', open = true) {
+        const card = document.createElement('details');
+        card.className = 'dependency-card';
+        card.open = open;
+        const summary = document.createElement('summary');
+        const editor = document.createElement('textarea');
+        const id = prefix + '-source-' + ++nextId;
+        summary.id = id + '-name';
+        editor.id = id;
+        editor.value = source;
+        editor.placeholder = placeholder;
+        editor.spellcheck = false;
+        editor.wrap = 'off';
+        editor.setAttribute('aria-labelledby', summary.id);
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'secondary';
+        remove.textContent = 'この入力欄を削除';
+        const toolbar = document.createElement('div');
+        toolbar.className = 'dependency-card-actions';
+        toolbar.append(remove);
+        card.append(summary, editor, toolbar);
+
+        function updateName() {
+            const names = [...new Set([...typeDeclarations(clean(editor.value))].map(match => match[2]))];
+            summary.textContent = names.join(' / ') || (editor.value.trim() ? 'クラス・インターフェース名を検出できません' : emptyName);
+        }
+        editor.oninput = () => {
+            updateName();
+            save();
+        };
+        remove.onclick = () => {
+            card.remove();
+            if (!editors().length) add();
+            save();
+            addButton.focus();
+        };
+        updateName();
+        list.append(card);
+        return editor;
+    }
+
+    function restore() {
+        try {
+            const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+            if (Array.isArray(saved)) {
+                for (const source of saved.filter(source => typeof source === 'string')) {
+                    add(source, !source.trim());
+                }
+                if (editors().length) status.textContent = 'このブラウザーに保存済み';
+            }
+        } catch {
+            status.textContent = '保存済みの入力を読み込めませんでした';
+        }
+        if (!editors().length) add();
+    }
+    addButton.onclick = () => {
+        add().focus();
+        save();
+    };
+    restore();
+    return {editors, add};
 }
 
 function matchingDelimiter(source, start, open = '(', close = ')') {
@@ -291,7 +313,48 @@ function mockArguments(call) {
     return call.args.map(argument => 'It.IsAny<' + argument.type + '>()').join(', ');
 }
 
-function generateTest(method, calls, kind) {
+function readPropertyClasses() {
+    const classes = new Map();
+    for (const editor of propertySources.editors()) {
+        const source = clean(editor.value);
+        for (const declaration of typeDeclarations(source)) {
+            if (declaration[1] === 'interface') continue;
+            const definition = body(source, declaration.index + declaration[0].length - 1);
+            const members = /[{}]|\bpublic\s+(?:(?:required|virtual|override|new|sealed)\s+)*((?:global::)?[\w@.]+(?:\s*<[^{};=]+>)?(?:\s*(?:\?|\[,*\]))*)\s+(@?\w+)\s*(?=\{)/g;
+            const properties = [];
+            let depth = 0;
+            for (let member; (member = members.exec(definition));) {
+                if (member[0] === '{') depth++;
+                else if (member[0] === '}') depth--;
+                else if (depth === 0) {
+                    const start = members.lastIndex;
+                    const end = matchingDelimiter(definition, start, '{', '}');
+                    if (end < 0) break;
+                    const accessors = definition.slice(start + 1, end);
+                    if (/(?:^|;)\s*(?:set|init)\s*;/.test(accessors)) {
+                        properties.push({type: member[1].trim(), name: member[2]});
+                    }
+                    members.lastIndex = end + 1;
+                }
+            }
+            classes.set(declaration[2], properties);
+        }
+    }
+    return classes;
+}
+
+function propertyValue(type, classes, indent, ancestors = []) {
+    const name = type.replace(/\?$/, '').trim().split('.').at(-1);
+    const properties = classes.get(name);
+    if (!properties?.length || ancestors.includes(name)) return val(type);
+    const next = [...ancestors, name];
+    return 'new ' + type.replace(/\?$/, '').trim() + '\n' + indent + '{\n'
+        + properties.map(property => indent + '    ' + property.name + ' = '
+            + propertyValue(property.type, classes, indent + '    ', next) + ',\n').join('')
+        + indent + '}';
+}
+
+function generateTest(method, calls, kind, propertyClasses) {
     const isReturnTest = kind === 'ReturnValue';
     const suffix = isReturnTest ? '戻り値テスト' : '呼び出し回数テスト';
     const display = method.name + 'の' + suffix;
@@ -317,14 +380,18 @@ function generateTest(method, calls, kind) {
     });
     if (isReturnTest) args.push({type: unwrap(method.type), name: 'expected'});
 
-    const data = [JSON.stringify(display), ...args.slice(1).map(argument => val(argument.type))];
-    const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
     const useRecord = $('record-data').checked;
+    const valueIndent = useRecord ? '                    ' : '            ';
+    const data = [JSON.stringify(display), ...args.slice(1).map(argument => propertyValue(argument.type, propertyClasses, valueIndent))];
+    const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
     const useMemberData = useRecord || $('data').checked || !canInline;
     const recordName = name + '_DataRecord';
+    const accessors = $('record-layout').value === 'multiline'
+        ? '\n        {\n            get;\n            init;\n        }'
+        : ' { get; init; }';
     const recordDefinition = useRecord
         ? '    public record ' + recordName + '\n    {\n'
-            + args.map(argument => '        public ' + argument.type + ' ' + argument.name + ' { get; init; }\n').join('')
+            + args.map(argument => '        public ' + argument.type + ' ' + argument.name + accessors + '\n').join('')
             + '    }\n\n'
         : '';
     const row = useRecord
@@ -398,12 +465,12 @@ function generateTest(method, calls, kind) {
 
 function readDependencySignatures() {
     interfaces = Object.create(null);
-    const sources = [...dependencyEditors().map(editor => editor.value), $('src').value];
+    const sources = [...dependencySources.editors().map(editor => editor.value), $('src').value];
     for (const source of sources) {
         const declarations = clean(source);
         for (const declaration of typeDeclarations(declarations)) {
             const definition = body(declarations, declaration.index + declaration[0].length - 1);
-            interfaces[declaration[1]] = [...definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(?=;|\{|=>)/g)]
+            interfaces[declaration[2]] = [...definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(?=;|\{|=>)/g)]
                 .map(signature => ({type: signature[1].trim(), name: signature[2], args: params(signature[3])}));
         }
     }
@@ -411,6 +478,7 @@ function readDependencySignatures() {
 
 function generate() {
     readDependencySignatures();
+    const propertyClasses = readPropertyClasses();
     const selected = [...$('methods').querySelectorAll('input:checked')].map(checkbox => methods[Number(checkbox.value)]);
     const classHeader = 'using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n\n'
         + '// TODO: 対象クラスの名前空間を using に追加\npublic class ' + cls + 'Tests\n{\n'
@@ -419,32 +487,56 @@ function generate() {
     const tests = [];
     for (const method of selected) {
         const calls = method.static ? [] : dependencyCalls(method);
-        if ($('ret').checked && unwrap(method.type)) tests.push(generateTest(method, calls, 'ReturnValue'));
-        if ($('count').checked && calls.length) tests.push(generateTest(method, calls, 'CallCount'));
+        if ($('ret').checked && unwrap(method.type)) tests.push(generateTest(method, calls, 'ReturnValue', propertyClasses));
+        if ($('count').checked && calls.length) tests.push(generateTest(method, calls, 'CallCount', propertyClasses));
     }
     const combined = tests.map(test => test.combined).join('');
     $('out').value = classHeader + combined + '}\n';
     for (const [mode, part] of [['methods', 'combined'], ['method-only', 'methodCode'], ['parameters', 'parameterCode']]) {
         outputEditor(mode).value = tests.map(test => test[part]).join('').trimEnd() + (tests.length ? '\n' : '');
     }
+    renderTemplate();
     $('msg').textContent = '';
 }
 const outputModes = {
     code: {panel: 'full-code', editor: 'out'},
     methods: {panel: 'method-code', editor: 'out-methods'},
     'method-only': {panel: 'method-only-code', editor: 'out-method-only'},
-    parameters: {panel: 'parameter-code', editor: 'out-parameters'}
+    parameters: {panel: 'parameter-code', editor: 'out-parameters'},
+    template: {panel: 'template-code', editor: 'out-template'}
 };
 
 function outputEditor(mode) {
     return $(outputModes[mode].editor);
 }
 
-restoreDependencies();
-$('add-dependency').onclick = () => {
-    addDependency().focus();
-    saveDependencies();
-};
+const templateTokens = new Map([
+    ['テストクラス', 'code'],
+    ['テストメソッドとパラメーター', 'methods'],
+    ['テストメソッド', 'method-only'],
+    ['パラメーター', 'parameters']
+]);
+
+function renderTemplate() {
+    outputEditor('template').value = $('output-template').value.replace(/\{@([^{}]+)\}/g, (token, name) => {
+        const mode = templateTokens.get(name);
+        return mode ? outputEditor(mode).value.trimEnd() : token;
+    });
+}
+$('output-template').oninput = renderTemplate;
+
+const dependencySources = sourceRegistry({
+    prefix: 'dependency',
+    storageKey: 'unitgenerater.dependency-sources.v1',
+    placeholder: 'public interface IUserRepository { … }',
+    emptyName: '依存先コードを貼り付け'
+});
+const propertySources = sourceRegistry({
+    prefix: 'property',
+    storageKey: 'unitgenerater.property-sources.v1',
+    placeholder: 'public class User { public string Name { get; init; } }',
+    emptyName: 'プロパティクラスを貼り付け'
+});
 $('result-mode').onchange = () => {
     const mode = $('result-mode').value;
     const showAnalysis = mode === 'analysis';
@@ -455,6 +547,7 @@ $('result-mode').onchange = () => {
     $('save').hidden = mode !== 'code';
     $('msg').textContent = '';
     $('analysis-panel').hidden = !showAnalysis;
+    if (mode === 'template') renderTemplate();
     if (showAnalysis && scannedSource !== $('src').value) scan();
 };
 $('src').oninput = () => {
@@ -465,9 +558,9 @@ $('src').oninput = () => {
     }
 };
 $('scan').onclick=scan;$('gen').onclick=()=>{if(!methods.length)scan();if(methods.length)generate()};$('sample').onclick=()=>{$('src').value='public class UserService\n{\n    private readonly IUserRepository _repository;\n    public UserService(IUserRepository repository)\n    {\n        _repository = repository;\n    }\n    public async Task<User> GetUserAsync(int userId)\n    {\n        return await _repository.GetUserAsync(userId);\n    }\n}';const dependencySample='public interface IUserRepository\n{\n    Task<User> GetUserAsync(int userId);\n}\npublic class User { public int Id { get; set; } }';
-    const editors = dependencyEditors();
-    if (!editors.some(editor => [...typeDeclarations(clean(editor.value))].some(match => match[1] === 'IUserRepository'))) {
-        const editor = editors.find(editor => !editor.value.trim()) ?? addDependency();
+    const editors = dependencySources.editors();
+    if (!editors.some(editor => [...typeDeclarations(clean(editor.value))].some(match => match[2] === 'IUserRepository'))) {
+        const editor = editors.find(editor => !editor.value.trim()) ?? dependencySources.add();
         editor.value = dependencySample;
         editor.oninput();
     }
