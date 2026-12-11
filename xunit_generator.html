@@ -1,4 +1,21 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#out,#constructor-source{height:680px}#constructor-source{white-space:pre}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}</style><header><h1>xUnit / Moq テストコード生成</h1><span class="muted">C# ソースからテストのひな形を生成 · ローカル処理</span></header><main><section><h2>01 / ソースコード</h2><label>テスト対象クラス（Service / Repository / ViewModel）</label><textarea id="src" placeholder="public class UserService { ... }"></textarea><label>依存先の Interface / Repository / ViewModel（任意）</label><textarea id="deps" placeholder="public interface IUserRepository { ... }"></textarea><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#out,#constructor-source{height:680px}#constructor-source{white-space:pre}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
+.dependencies{margin:18px 0;padding:14px 0;border-block:1px solid #374151}
+.dependency-heading,.dependency-card-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dependency-heading h3{margin:0;font-size:14px}
+.dependency-heading h3 span{margin-left:6px;font-weight:400}
+.dependency-help,#dependency-storage{margin:8px 0}
+#dependency-list{display:grid;gap:8px}
+.dependency-card{min-width:0;background:#182235;border:1px solid #475569;border-radius:8px;padding:10px 12px}
+.dependency-card summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600;color:#dbeafe}
+.dependency-card textarea{display:block;margin:10px 0 8px;min-height:120px}
+.dependency-card-actions{justify-content:flex-end}
+.dependency-card-actions button,#add-dependency{padding:6px 10px}
+</style><header><h1>xUnit / Moq テストコード生成</h1><span class="muted">C# ソースからテストのひな形を生成 · ローカル処理</span></header><main><section><h2>01 / ソースコード</h2><label>テスト対象クラス（Service / Repository / ViewModel）</label><textarea id="src" placeholder="public class UserService { ... }"></textarea><div class="dependencies" aria-labelledby="dependency-heading">
+<div class="dependency-heading"><h3 id="dependency-heading">依存先コード <span class="muted">任意</span></h3><button type="button" class="secondary" id="add-dependency">＋ 入力欄を追加</button></div>
+<p class="muted dependency-help">コンストラクターで受け取る型のコードを貼り付けてください。型名をクリックすると入力欄を開閉できます。</p>
+<div id="dependency-list"></div>
+<p id="dependency-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
+</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
 <div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストコード</option><option value="analysis">分析結果</option></select></div>
 <div id="code-panel"><div class="bar"><button id="copy">コピー</button><button class="secondary" id="save">.cs 保存</button><span id="msg" class="muted"></span></div><label>生成された C#（編集可能）</label><textarea id="out" spellcheck="false"></textarea><p class="muted">簡易構文解析版。期待値・テストケース・分岐ごとの呼び出し回数は TODO を確認して修正してください。複雑な構文、EF Core、static依存、オーバーロード等は手動調整が必要です。</p></div>
 <div id="analysis-panel" hidden>
@@ -6,7 +23,7 @@
 <p id="constructor-range" class="muted" role="status">未分析</p>
 <textarea id="constructor-source" aria-describedby="constructor-range" readonly spellcheck="false" wrap="off" hidden></textarea>
 </div></section></main><script>
-const $=id=>document.getElementById(id);let cls='',ctor=[],methods=[],interfaces={};
+const $=id=>document.getElementById(id);let cls='',ctor=[],methods=[],interfaces;
 let scannedSource;
 function split(s){let a=[],d=0,b='';for(const c of s){if('<([{'.includes(c))d++;if('>)]}'.includes(c))d--;if(c===','&&d===0){a.push(b.trim());b=''}else b+=c}if(b.trim())a.push(b.trim());return a}
 function params(s){return split(s).map(p=>{let q=p.split('=')[0].trim().match(/^(.*?)\s+(@?\w+)$/);return q?{type:q[1].replace(/^(params|in|out|ref)\s+/,''),name:q[2]}:null}).filter(Boolean)}
@@ -18,6 +35,83 @@ function clean(source) {
     });
 }
 function body(s,i){let d=1,j=i+1;for(;j<s.length&&d;j++){if(s[j]==='{')d++;if(s[j]==='}')d--}return s.slice(i+1,j-1)}
+const dependencyStorageKey = 'unitgenerater.dependency-sources.v1';
+
+function typeDeclarations(source) {
+    return source.matchAll(/\b(?:interface|class)\s+(@?\w+)[^{]*\{/g);
+}
+
+function dependencyEditors() {
+    return [...$('dependency-list').querySelectorAll('textarea')];
+}
+
+function saveDependencies() {
+    try {
+        localStorage.setItem(dependencyStorageKey, JSON.stringify(dependencyEditors().map(editor => editor.value)));
+        $('dependency-storage').textContent = 'このブラウザーに保存済み';
+    } catch {
+        $('dependency-storage').textContent = 'ブラウザーに保存できませんでした';
+    }
+}
+
+let nextDependencyId = 0;
+function addDependency(source = '', open = true) {
+    const card = document.createElement('details');
+    card.className = 'dependency-card';
+    card.open = open;
+    const summary = document.createElement('summary');
+    const editor = document.createElement('textarea');
+    const id = 'dependency-source-' + ++nextDependencyId;
+    summary.id = id + '-name';
+    editor.id = id;
+    editor.value = source;
+    editor.placeholder = 'public interface IUserRepository { … }';
+    editor.spellcheck = false;
+    editor.wrap = 'off';
+    editor.setAttribute('aria-labelledby', summary.id);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = 'この入力欄を削除';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'dependency-card-actions';
+    toolbar.append(remove);
+    card.append(summary, editor, toolbar);
+
+    function updateName() {
+        const names = [...new Set([...typeDeclarations(clean(editor.value))].map(match => match[1]))];
+        summary.textContent = names.join(' / ') || (editor.value.trim() ? 'クラス・インターフェース名を検出できません' : '依存先コードを貼り付け');
+    }
+    editor.oninput = () => {
+        updateName();
+        saveDependencies();
+    };
+    remove.onclick = () => {
+        card.remove();
+        if (!dependencyEditors().length) addDependency();
+        saveDependencies();
+        $('add-dependency').focus();
+    };
+    updateName();
+    $('dependency-list').append(card);
+    return editor;
+}
+
+function restoreDependencies() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(dependencyStorageKey) ?? '[]');
+        if (Array.isArray(saved)) {
+            for (const source of saved.filter(source => typeof source === 'string')) {
+                addDependency(source, !source.trim());
+            }
+            if (dependencyEditors().length) $('dependency-storage').textContent = 'このブラウザーに保存済み';
+        }
+    } catch {
+        $('dependency-storage').textContent = '保存済みの入力を読み込めませんでした';
+    }
+    if (!dependencyEditors().length) addDependency();
+}
+
 function matchingDelimiter(source, start, open = '(', close = ')') {
     let depth = 0;
     for (let index = start; index < source.length; index++) {
@@ -80,7 +174,6 @@ function scan() {
     const match = source.match(/\bclass\s+(\w+)/);
     methods = [];
     ctor = [];
-    interfaces = {};
     if (!match) {
         cls = '';
         $('status').textContent = 'クラスが見つかりません';
@@ -101,12 +194,6 @@ function scan() {
         });
     }
 
-    const declarations = clean($('deps').value + '\n' + $('src').value);
-    for (const declaration of declarations.matchAll(/\b(?:interface|class)\s+(\w+)[^{]*\{/g)) {
-        const definition = body(declarations, declaration.index + declaration[0].length - 1);
-        interfaces[declaration[1]] = [...definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(?=;|\{|=>)/g)]
-            .map(signature => ({type: signature[1].trim(), name: signature[2], args: params(signature[3])}));
-    }
 
     for (const method of source.matchAll(/\bpublic\s+((?:(?:static|async|virtual|override|sealed|new)\s+)*)([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(\{|=>)/g)) {
         if (method[3] === cls) continue;
@@ -279,7 +366,21 @@ function generateTest(method, calls, kind) {
     return output + '    }\n\n';
 }
 
+function readDependencySignatures() {
+    interfaces = Object.create(null);
+    const sources = [...dependencyEditors().map(editor => editor.value), $('src').value];
+    for (const source of sources) {
+        const declarations = clean(source);
+        for (const declaration of typeDeclarations(declarations)) {
+            const definition = body(declarations, declaration.index + declaration[0].length - 1);
+            interfaces[declaration[1]] = [...definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(?=;|\{|=>)/g)]
+                .map(signature => ({type: signature[1].trim(), name: signature[2], args: params(signature[3])}));
+        }
+    }
+}
+
 function generate() {
+    readDependencySignatures();
     const selected = [...$('methods').querySelectorAll('input:checked')].map(checkbox => methods[Number(checkbox.value)]);
     let output = 'using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n\n'
         + '// TODO: 対象クラスの名前空間を using に追加\npublic class ' + cls + 'Tests\n{\n'
@@ -292,6 +393,11 @@ function generate() {
     }
     $('out').value = output + '}\n';
 }
+restoreDependencies();
+$('add-dependency').onclick = () => {
+    addDependency().focus();
+    saveDependencies();
+};
 $('result-mode').onchange = () => {
     const showAnalysis = $('result-mode').value === 'analysis';
     $('code-panel').hidden = showAnalysis;
@@ -305,5 +411,14 @@ $('src').oninput = () => {
         scan();
     }
 };
-$('scan').onclick=scan;$('gen').onclick=()=>{if(!methods.length)scan();if(methods.length)generate()};$('sample').onclick=()=>{$('src').value='public class UserService\n{\n    private readonly IUserRepository _repository;\n    public UserService(IUserRepository repository)\n    {\n        _repository = repository;\n    }\n    public async Task<User> GetUserAsync(int userId)\n    {\n        return await _repository.GetUserAsync(userId);\n    }\n}';$('deps').value='public interface IUserRepository\n{\n    Task<User> GetUserAsync(int userId);\n}\npublic class User { public int Id { get; set; } }';scan();generate()};$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('out').value);$('msg').textContent='コピーしました'}catch{$('out').select();$('msg').textContent=document.execCommand('copy')?'コピーしました':'Ctrl+C でコピーしてください'}};$('save').onclick=()=>{let u=URL.createObjectURL(new Blob([$('out').value],{type:'text/plain'})),a=document.createElement('a');a.href=u;a.download=(cls||'Generated')+'Tests.cs';a.click();URL.revokeObjectURL(u)};
+$('scan').onclick=scan;$('gen').onclick=()=>{if(!methods.length)scan();if(methods.length)generate()};$('sample').onclick=()=>{$('src').value='public class UserService\n{\n    private readonly IUserRepository _repository;\n    public UserService(IUserRepository repository)\n    {\n        _repository = repository;\n    }\n    public async Task<User> GetUserAsync(int userId)\n    {\n        return await _repository.GetUserAsync(userId);\n    }\n}';const dependencySample='public interface IUserRepository\n{\n    Task<User> GetUserAsync(int userId);\n}\npublic class User { public int Id { get; set; } }';
+    const editors = dependencyEditors();
+    if (!editors.some(editor => [...typeDeclarations(clean(editor.value))].some(match => match[1] === 'IUserRepository'))) {
+        const editor = editors.find(editor => !editor.value.trim()) ?? addDependency();
+        editor.value = dependencySample;
+        editor.oninput();
+    }
+    scan();
+    generate();
+};$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('out').value);$('msg').textContent='コピーしました'}catch{$('out').select();$('msg').textContent=document.execCommand('copy')?'コピーしました':'Ctrl+C でコピーしてください'}};$('save').onclick=()=>{let u=URL.createObjectURL(new Blob([$('out').value],{type:'text/plain'})),a=document.createElement('a');a.href=u;a.download=(cls||'Generated')+'Tests.cs';a.click();URL.revokeObjectURL(u)};
 </script></html>
