@@ -15,7 +15,7 @@
 <p class="muted dependency-help">コンストラクターで受け取る型のコードを貼り付けてください。型名をクリックすると入力欄を開閉できます。</p>
 <div id="dependency-list"></div>
 <p id="dependency-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
-</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
+</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
 <div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストクラス全体</option><option value="methods">テストメソッド＋パラメーター</option><option value="method-only">テストメソッドのみ</option><option value="parameters">パラメーターのみ</option><option value="analysis">分析結果</option></select></div>
 <div id="code-panel"><div class="bar"><button id="copy">コピー</button><button class="secondary" id="save">.cs 保存</button><span id="msg" class="muted"></span></div><div id="full-code"><label for="out">生成された C#（編集可能）</label><textarea id="out" spellcheck="false"></textarea></div>
 <div id="method-code" hidden><label for="out-methods">既存のテストクラスに貼り付けるコード（編集可能）</label><textarea id="out-methods" spellcheck="false"></textarea><p class="muted">貼り付け先のクラスで <code>_output</code> と必要な <code>using</code> を用意してください。</p></div><div id="method-only-code" hidden><label for="out-method-only">テストメソッド（編集可能）</label><textarea id="out-method-only" spellcheck="false"></textarea><p class="muted">テストデータは「パラメーターのみ」からコピーできます。</p></div>
@@ -319,11 +319,23 @@ function generateTest(method, calls, kind) {
 
     const data = [JSON.stringify(display), ...args.slice(1).map(argument => val(argument.type))];
     const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
-    const useMemberData = $('data').checked || !canInline;
+    const useRecord = $('record-data').checked;
+    const useMemberData = useRecord || $('data').checked || !canInline;
+    const recordName = name + '_DataRecord';
+    const recordDefinition = useRecord
+        ? '    public record ' + recordName + '\n    {\n'
+            + args.map(argument => '        public ' + argument.type + ' ' + argument.name + ' { get; init; }\n').join('')
+            + '    }\n\n'
+        : '';
+    const row = useRecord
+        ? 'new ' + recordName + '\n                {\n'
+            + args.map((argument, index) => '                    ' + argument.name + ' = ' + data[index] + ',\n').join('')
+            + '                }'
+        : data.join(', ');
     const dataDefinition = useMemberData
-        ? '    public static IEnumerable<object[]> ' + name + 'Data =>\n'
+        ? recordDefinition + '    public static IEnumerable<object[]> ' + name + 'Data =>\n'
             + '        new List<object[]>\n        {\n'
-            + '            new object[] { ' + data.join(', ') + ' } // TODO: テストデータ設定\n'
+            + '            new object[] { ' + row + ' } // TODO: テストデータ設定\n'
             + '        };\n\n'
         : '';
     const theory = '    [Theory(DisplayName = ' + JSON.stringify(display) + ')]\n';
@@ -331,9 +343,20 @@ function generateTest(method, calls, kind) {
     const dataAttribute = useMemberData ? '    [MemberData(nameof(' + name + 'Data))]\n' : '    [InlineData(' + inlineData.join(', ') + ')]\n';
     let output = '';
     const isAsync = asyncType(method.type);
-    output += '    public ' + (isAsync ? 'async Task ' : 'void ') + name
-        + '(' + args.map(argument => argument.type + ' ' + argument.name).join(', ') + ')\n'
-        + '    {\n        _output.WriteLine(testCase);\n\n        // モック準備\n';
+    let recordParameter = 'testData';
+    const argumentNames = new Set(args.map(argument => argument.name.replace(/^@/, '')));
+    while (argumentNames.has(recordParameter)) recordParameter += '_';
+    const signature = useRecord
+        ? recordName + ' ' + recordParameter
+        : args.map(argument => argument.type + ' ' + argument.name).join(', ');
+    const caseValue = useRecord ? recordParameter + '.testCase' : 'testCase';
+    output += '    public ' + (isAsync ? 'async Task ' : 'void ') + name + '(' + signature + ')\n'
+        + '    {\n        _output.WriteLine(' + caseValue + ');\n';
+    if (useRecord && args.length > 1) {
+        output += '\n' + args.slice(1).map(argument =>
+            '        var ' + argument.name + ' = ' + recordParameter + '.' + argument.name + ';\n').join('');
+    }
+    output += '\n        // モック準備\n';
     const calledDependencies = new Set(calls.map(call => call.dependency));
     for (const dependency of ctor) {
         if (calledDependencies.has(dependency)) {
