@@ -2,10 +2,217 @@
 const $=id=>document.getElementById(id);let cls='',ctor=[],methods=[],interfaces={};
 function split(s){let a=[],d=0,b='';for(const c of s){if('<([{'.includes(c))d++;if('>)]}'.includes(c))d--;if(c===','&&d===0){a.push(b.trim());b=''}else b+=c}if(b.trim())a.push(b.trim());return a}
 function params(s){return split(s).map(p=>{let q=p.split('=')[0].trim().match(/^(.*?)\s+(@?\w+)$/);return q?{type:q[1].replace(/^(params|in|out|ref)\s+/,''),name:q[2]}:null}).filter(Boolean)}
-function clean(s){return s.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|@?"(?:\\.|[^"\\])*"/g,m=>m.replace(/[^\n]/g,' '))}
+function clean(s){return s.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|@?"(?:\\.|[^"\\])*"/g,m=>m.replace(/[^\n]/g, m.startsWith('/') ? ' ' : '\x01'))}
 function body(s,i){let d=1,j=i+1;for(;j<s.length&&d;j++){if(s[j]==='{')d++;if(s[j]==='}')d--}return s.slice(i+1,j-1)}
-function scan(){let s=clean($('src').value),m=s.match(/\bclass\s+(\w+)/);if(!m){$('status').textContent='クラスが見つかりません';methods=[];$('methods').textContent='未抽出';return}cls=m[1];let c=s.match(new RegExp('\\b'+cls+'\\s*\\(([^()]*)\\)'));ctor=c?params(c[1]):[];interfaces={};let ds=clean($('deps').value+'\n'+$('src').value);for(let i of ds.matchAll(/\binterface\s+(\w+)[^{]*\{/g)){let b=body(ds,i.index+i[0].length-1);interfaces[i[1]]=[...b.matchAll(/([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*;/g)].map(x=>({type:x[1].trim(),name:x[2],args:params(x[3])}))}methods=[];for(let x of s.matchAll(/\bpublic\s+((?:(?:static|async|virtual|override|sealed|new)\s+)*)([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(\{|=>)/g)){if(x[3]===cls)continue;let start=x.index+x[0].length-1,b=x[5]==='{'?body(s,start):s.slice(start,s.indexOf(';',start));methods.push({type:x[2].trim(),name:x[3],args:params(x[4]),static:x[1].includes('static'),body:b})}let box=$('methods');box.replaceChildren();methods.forEach((m,i)=>{let l=document.createElement('label'),ch=document.createElement('input');ch.type='checkbox';ch.checked=true;ch.value=i;l.append(ch,' '+m.type+' '+m.name+'('+m.args.map(a=>a.type+' '+a.name).join(', ')+')');box.append(l)});$('status').textContent=cls+' / '+methods.length+' メソッド / '+ctor.length+' コンストラクタ引数';}
-function unwrap(t){let m=t.match(/^(?:System\.Threading\.Tasks\.)?(?:Task|ValueTask)<(.+)>$/);return m?m[1]:/^(void|Task|ValueTask)$/.test(t)?null:t}function asyncType(t){return /^(?:System\.Threading\.Tasks\.)?(Task|ValueTask)(<|$)/.test(t)}function val(t){return t==='string'?'string.Empty':t==='bool'?'false':/^(int|long|short|byte|double|float|decimal)$/.test(t)?'0':`default(${t})!`}
-function generate(){let selected=[...$('methods').querySelectorAll('input:checked')].map(c=>methods[+c.value]);let o='using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Moq;\n\n// TODO: 対象クラスの名前空間を using に追加\npublic class '+cls+'Tests\n{\n';for(let m of selected){let r=unwrap(m.type),calls=[];for(let d of ctor){let list=interfaces[d.type]||[];let fields=[d.name,'_'+d.name];for(let a of clean($('src').value).matchAll(/(?:this\.)?(\w+)\s*=\s*(\w+)\s*;/g))if(a[2]===d.name)fields.push(a[1]);for(let f of list){if(fields.some(n=>new RegExp('\\b'+n+'\\s*\\.\\s*'+f.name+'\\s*\\(').test(m.body)))calls.push({...f,dep:d})}}for(let kind of ['ReturnValue','CallCount']){if(kind==='ReturnValue'&&(!$('ret').checked||!r)||kind==='CallCount'&&!$('count').checked)continue;let name=m.name+'_'+kind+'Test',args=[...m.args];calls.forEach((c,i)=>{let t=unwrap(c.type);if(t)args.push({type:t,name:'mockReturn'+i});if(kind==='CallCount')args.push({type:'int',name:'expectedCallCount'+i})});if(kind==='ReturnValue')args.push({type:r,name:'expected'});let theory=$('data').checked&&args.length>0;if(theory){o+=`    public static IEnumerable<object[]> ${name}Data =>\n        new List<object[]>\n        {\n            new object[] { ${args.map(a=>val(a.type)).join(', ')} } // TODO: テストデータ設定\n        };\n\n`}o+=theory?`    [Theory]\n    [MemberData(nameof(${name}Data))]\n`:'    [Fact]\n';let as=asyncType(m.type);o+=`    public ${as?'async Task':'void'} ${name}(${theory?args.map(a=>a.type+' '+a.name).join(', '):''})\n    {\n        // モック準備\n`;if(!theory)for(let a of args)o+=`        ${a.type} ${a.name} = ${val(a.type)}; // TODO\n`;for(let d of ctor)o+=`        var ${d.name}Mock = new Mock<${d.type}>();\n`;calls.forEach((c,i)=>{let t=unwrap(c.type),expr=`${c.dep.name}Mock.Setup(x => x.${c.name}(${c.args.map(a=>`It.IsAny<${a.type}>()`).join(', ')}))`;if(t)o+=`        ${expr}.${asyncType(c.type)?'ReturnsAsync':'Returns'}(mockReturn${i});\n`;else if(asyncType(c.type))o+=`        ${expr}.Returns(${c.type.includes('ValueTask')?'ValueTask.CompletedTask':'Task.CompletedTask'});\n`;else o+=`        ${expr};\n`});if(!m.static)o+=`        var target = new ${cls}(${ctor.map(d=>d.name+'Mock.Object').join(', ')});\n`;o+='\n        // テスト対象メソッドの実行'+(kind==='ReturnValue'?'と戻り値の取得':'')+'\n';o+=`        ${kind==='ReturnValue'?'var actual = ':''}${as?'await ':''}${m.static?cls:'target'}.${m.name}(${m.args.map(a=>a.name).join(', ')});\n\n`;if(kind==='ReturnValue')o+='        // 戻り値と期待値の比較\n        '+($('json').checked?'Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual));':'Assert.Equal(expected, actual);')+'\n';else{o+='        // モックのVerifyで呼び出し回数のチェック\n';calls.forEach((c,i)=>o+=`        ${c.dep.name}Mock.Verify(x => x.${c.name}(${c.args.map(a=>`It.IsAny<${a.type}>()`).join(', ')}), Times.Exactly(expectedCallCount${i}));\n`);if(!calls.length)o+='        // TODO: 依存先の呼び出しを確認して Verify を追加\n        throw new NotImplementedException();\n'}o+='    }\n\n'}}$('out').value=o+'}\n';}
+function matchingParen(source, start) {
+    let depth = 0;
+    for (let index = start; index < source.length; index++) {
+        if (source[index] === '(') depth++;
+        if (source[index] === ')' && --depth === 0) return index;
+    }
+    return -1;
+}
+
+function scan() {
+    const source = clean($('src').value);
+    const match = source.match(/\bclass\s+(\w+)/);
+    methods = [];
+    ctor = [];
+    interfaces = {};
+    if (!match) {
+        cls = '';
+        $('status').textContent = 'クラスが見つかりません';
+        $('methods').textContent = '未抽出';
+        return;
+    }
+    cls = match[1];
+    const constructor = source.match(new RegExp('(?:^|[;{}])\\s*(?:(?:public|internal|protected|private)\\s+)?' + cls + '\\s*\\('));
+    if (constructor) {
+        const start = constructor.index + constructor[0].length - 1;
+        const end = matchingParen(source, start);
+        if (end >= 0) {
+            const tail = source.slice(end + 1);
+            const block = tail.match(/^\s*(?::\s*(?:base|this)\s*\([^)]*\)\s*)?(\{|=>)/);
+            const index = block ? end + block[0].length : -1;
+            const assignments = !block ? '' : block[1] === '{'
+                ? body(source, index)
+                : source.slice(index + 1, source.indexOf(';', index));
+            ctor = params(source.slice(start + 1, end)).map(parameter => {
+                const receivers = new Set([parameter.name]);
+                for (const assignment of assignments.matchAll(/(?:\bthis\s*\.\s*)?(@?\w+)\s*=\s*(@?\w+)\s*(?:;|$|\?\?\s*throw\b)/g)) {
+                    if (assignment[2] === parameter.name) receivers.add(assignment[1]);
+                }
+                return {...parameter, receivers};
+            });
+        }
+    }
+
+    const declarations = clean($('deps').value + '\n' + $('src').value);
+    for (const declaration of declarations.matchAll(/\b(?:interface|class)\s+(\w+)[^{]*\{/g)) {
+        const definition = body(declarations, declaration.index + declaration[0].length - 1);
+        interfaces[declaration[1]] = [...definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(?=;|\{|=>)/g)]
+            .map(signature => ({type: signature[1].trim(), name: signature[2], args: params(signature[3])}));
+    }
+
+    for (const method of source.matchAll(/\bpublic\s+((?:(?:static|async|virtual|override|sealed|new)\s+)*)([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(\{|=>)/g)) {
+        if (method[3] === cls) continue;
+        const start = method.index + method[0].length - 1;
+        const implementation = method[5] === '{' ? body(source, start) : source.slice(start + 1, source.indexOf(';', start));
+        methods.push({type: method[2].trim(), name: method[3], args: params(method[4]), static: method[1].includes('static'), body: implementation});
+    }
+
+    const box = $('methods');
+    box.replaceChildren();
+    methods.forEach((method, index) => {
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = true;
+        checkbox.value = index;
+        label.append(checkbox, ' ' + method.type + ' ' + method.name + '(' + method.args.map(argument => argument.type + ' ' + argument.name).join(', ') + ')');
+        box.append(label);
+    });
+    $('status').textContent = cls + ' / ' + methods.length + ' メソッド / ' + ctor.length + ' コンストラクタ引数';
+}
+
+function dependencyCalls(method) {
+    const calls = [];
+    for (const dependency of ctor) {
+        const seen = new Set();
+        for (const invocation of method.body.matchAll(/(?<![\w@.])(?:this\s*\.\s*)?(@?\w+)\s*\??\.\s*(\w+)\s*\(/g)) {
+            if (!dependency.receivers.has(invocation[1])) continue;
+            const start = invocation.index + invocation[0].length - 1;
+            const end = matchingParen(method.body, start);
+            if (end < 0) continue;
+            // Masked literals must still occupy an argument slot.
+            const argumentsText = method.body.slice(start + 1, end);
+            const arity = split(argumentsText).length;
+            const name = invocation[2];
+            const key = name + '/' + arity;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const candidates = (interfaces[dependency.type.split('.').at(-1)] || [])
+                .filter(signature => signature.name === name && signature.args.length === arity);
+            const signature = candidates.length === 1 ? candidates[0] : null;
+            const args = signature ? signature.args : Array.from({length: arity}, () => ({type: 'undefined'}));
+            const type = signature?.type ?? 'undefined';
+            calls.push({dependency, name, type, args});
+        }
+    }
+    return calls;
+}
+
+function taskName(type) {
+    return type.replace(/^(?:global::)?System\.Threading\.Tasks\./, '');
+}
+
+function unwrap(type) {
+    const normalized = taskName(type);
+    const generic = normalized.match(/^(?:Task|ValueTask)\s*<(.+)>$/);
+    return generic ? generic[1].trim() : /^(void|Task|ValueTask)$/.test(normalized) ? null : type;
+}
+
+function asyncType(type) {
+    return /^(Task|ValueTask)(?:\s*<|$)/.test(taskName(type));
+}
+
+function val(type) {
+    if (type === 'string') return 'string.Empty';
+    if (type === 'bool') return 'false';
+    if (/^(int|long|short|byte|double|float|decimal)$/.test(type)) return '0';
+    return 'default(' + type + ')!';
+}
+
+function mockArguments(call) {
+    return call.args.map(argument => 'It.IsAny<' + argument.type + '>()').join(', ');
+}
+
+function generateTest(method, calls, kind) {
+    const isReturnTest = kind === 'ReturnValue';
+    const suffix = isReturnTest ? '戻り値テスト' : '呼び出し回数テスト';
+    const display = method.name + 'の' + suffix;
+    const name = method.name + '_' + kind + 'Test';
+    const args = [{type: 'string', name: 'testCase'}, ...method.args];
+    const usedNames = new Set([...args.map(argument => argument.name), 'expected']);
+    const setups = calls.map((call, index) => {
+        const type = unwrap(call.type);
+        const baseName = 'returnData_' + call.name;
+        let valueName = baseName;
+        for (let suffix = 2; usedNames.has(valueName); suffix++) valueName = baseName + '_' + suffix;
+        if (type) {
+            usedNames.add(valueName);
+            args.push({type, name: valueName});
+        }
+        let countName = 'expectedCallCount' + index;
+        while (usedNames.has(countName)) countName += '_';
+        if (!isReturnTest) {
+            usedNames.add(countName);
+            args.push({type: 'int', name: countName});
+        }
+        return {call, valueName, countName, type};
+    });
+    if (isReturnTest) args.push({type: unwrap(method.type), name: 'expected'});
+
+    const data = [JSON.stringify(display), ...args.slice(1).map(argument => val(argument.type))];
+    const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
+    const useMemberData = $('data').checked || !canInline;
+    let output = '';
+    if (useMemberData) {
+        output += '    public static IEnumerable<object[]> ' + name + 'Data =>\n'
+            + '        new List<object[]>\n        {\n'
+            + '            new object[] { ' + data.join(', ') + ' } // TODO: テストデータ設定\n'
+            + '        };\n\n';
+    }
+    // xUnit uses DisplayName as the named property on TheoryAttribute.
+    output += '    [Theory(DisplayName = ' + JSON.stringify(display) + ')]\n';
+    const inlineData = data.map(value => value === 'string.Empty' ? '""' : value);
+    output += useMemberData ? '    [MemberData(nameof(' + name + 'Data))]\n' : '    [InlineData(' + inlineData.join(', ') + ')]\n';
+    const isAsync = asyncType(method.type);
+    output += '    public ' + (isAsync ? 'async Task ' : 'void ') + name
+        + '(' + args.map(argument => argument.type + ' ' + argument.name).join(', ') + ')\n'
+        + '    {\n        _output.WriteLine(testCase);\n\n        // モック準備\n';
+    if (!method.static) {
+        for (const dependency of ctor) output += '        var ' + dependency.name + 'Mock = new Mock<' + dependency.type + '>();\n';
+    }
+    for (const {call, valueName, type} of setups) {
+        let setup = call.dependency.name + 'Mock.Setup(x => x.' + call.name + '(' + mockArguments(call) + '))';
+        if (type) {
+            setup += (asyncType(call.type) ? '.ReturnsAsync(' : '.Returns(') + valueName + ')';
+        } else if (asyncType(call.type)) {
+            setup += '.Returns(' + taskName(call.type) + '.CompletedTask)';
+        }
+        output += '        ' + setup + ';\n';
+    }
+    if (!method.static) {
+        output += '        var target = new ' + cls + '(' + ctor.map(dependency => dependency.name + 'Mock.Object').join(', ') + ');\n';
+    }
+    output += '\n        ' + (isReturnTest ? 'var actual = ' : '') + (isAsync ? 'await ' : '')
+        + (method.static ? cls : 'target') + '.' + method.name + '(' + method.args.map(argument => argument.name).join(', ') + ');\n\n';
+    if (isReturnTest) {
+        output += '        ' + ($('json').checked
+            ? 'Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual));'
+            : 'Assert.Equal(expected, actual);') + '\n';
+    } else {
+        for (const {call, countName} of setups) {
+            output += '        ' + call.dependency.name + 'Mock.Verify(x => x.' + call.name + '('
+                + mockArguments(call) + '), Times.Exactly(' + countName + '));\n';
+        }
+    }
+    return output + '    }\n\n';
+}
+
+function generate() {
+    const selected = [...$('methods').querySelectorAll('input:checked')].map(checkbox => methods[Number(checkbox.value)]);
+    let output = 'using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n\n'
+        + '// TODO: 対象クラスの名前空間を using に追加\npublic class ' + cls + 'Tests\n{\n'
+        + '    private readonly ITestOutputHelper _output;\n\n'
+        + '    public ' + cls + 'Tests(ITestOutputHelper output)\n    {\n        _output = output;\n    }\n\n';
+    for (const method of selected) {
+        const calls = method.static ? [] : dependencyCalls(method);
+        if ($('ret').checked && unwrap(method.type)) output += generateTest(method, calls, 'ReturnValue');
+        if ($('count').checked && calls.length) output += generateTest(method, calls, 'CallCount');
+    }
+    $('out').value = output + '}\n';
+}
 $('scan').onclick=scan;$('gen').onclick=()=>{if(!methods.length)scan();if(methods.length)generate()};$('sample').onclick=()=>{$('src').value='public class UserService\n{\n    private readonly IUserRepository _repository;\n    public UserService(IUserRepository repository)\n    {\n        _repository = repository;\n    }\n    public async Task<User> GetUserAsync(int userId)\n    {\n        return await _repository.GetUserAsync(userId);\n    }\n}';$('deps').value='public interface IUserRepository\n{\n    Task<User> GetUserAsync(int userId);\n}\npublic class User { public int Id { get; set; } }';scan();generate()};$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('out').value);$('msg').textContent='コピーしました'}catch{$('out').select();$('msg').textContent=document.execCommand('copy')?'コピーしました':'Ctrl+C でコピーしてください'}};$('save').onclick=()=>{let u=URL.createObjectURL(new Blob([$('out').value],{type:'text/plain'})),a=document.createElement('a');a.href=u;a.download=(cls||'Generated')+'Tests.cs';a.click();URL.revokeObjectURL(u)};
 </script></html>
