@@ -171,8 +171,11 @@ function generateTest(method, calls, kind) {
     output += '    public ' + (isAsync ? 'async Task ' : 'void ') + name
         + '(' + args.map(argument => argument.type + ' ' + argument.name).join(', ') + ')\n'
         + '    {\n        _output.WriteLine(testCase);\n\n        // モック準備\n';
-    if (!method.static) {
-        for (const dependency of ctor) output += '        var ' + dependency.name + 'Mock = new Mock<' + dependency.type + '>();\n';
+    const calledDependencies = new Set(calls.map(call => call.dependency));
+    for (const dependency of ctor) {
+        if (calledDependencies.has(dependency)) {
+            output += '        var ' + dependency.name + 'Mock = new Mock<' + dependency.type + '>();\n';
+        }
     }
     for (const {call, valueName, type} of setups) {
         let setup = call.dependency.name + 'Mock.Setup(x => x.' + call.name + '(' + mockArguments(call) + '))';
@@ -184,7 +187,8 @@ function generateTest(method, calls, kind) {
         output += '        ' + setup + ';\n';
     }
     if (!method.static) {
-        output += '        var target = new ' + cls + '(' + ctor.map(dependency => dependency.name + 'Mock.Object').join(', ') + ');\n';
+        const constructorArgs = ctor.map(dependency => calledDependencies.has(dependency) ? dependency.name + 'Mock.Object' : 'null');
+        output += '        var target = new ' + cls + '(' + constructorArgs.join(', ') + ');\n';
     }
     output += '\n        ' + (isReturnTest ? 'var actual = ' : '') + (isAsync ? 'await ' : '')
         + (method.static ? cls : 'target') + '.' + method.name + '(' + method.args.map(argument => argument.name).join(', ') + ');\n\n';
