@@ -1,4 +1,4 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#code-panel textarea:not(#output-template),#constructor-source{height:680px}#constructor-source{white-space:pre}#record-layout{width:auto}#output-template{min-height:120px;height:140px}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#code-panel textarea:not(#output-template,#out-template),#constructor-source{height:680px}#constructor-source{white-space:pre}#record-layout{width:auto}#output-template{height:420px}#code-panel #out-template{height:400px}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
 .dependencies{margin:18px 0;padding:14px 0;border-block:1px solid #374151}
 .dependency-heading,.dependency-card-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .dependency-heading h3{margin:0;font-size:14px}
@@ -7,6 +7,11 @@
 #dependency-list,#property-list{display:grid;gap:8px}
 .dependency-card{min-width:0;background:#182235;border:1px solid #475569;border-radius:8px;padding:10px 12px}
 .dependency-card summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600;color:#dbeafe}
+.source-handle{float:right;padding:1px 6px;margin-left:8px;color:#a5b4c8;cursor:grab;user-select:none}
+.source-handle::before{content:"⋮⋮"}
+.dependency-card[data-drop="before"]{box-shadow:0 -3px #60a5fa}
+.dependency-card[data-drop="after"]{box-shadow:0 3px #60a5fa}
+.dependency-card[data-missing] summary{color:#fcd99b}
 .dependency-card textarea{display:block;margin:10px 0 8px;min-height:120px}
 .dependency-card-actions{justify-content:flex-end}
 .dependency-card-actions button,#add-dependency{padding:6px 10px}
@@ -55,11 +60,12 @@ function typeDeclarations(source) {
     return source.matchAll(/\b(interface|class|record)\s+(?:class\s+|struct\s+)?(@?\w+)[^;{}]*\{/g);
 }
 
-function sourceRegistry({prefix, storageKey, placeholder, emptyName}) {
+function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit}) {
     const list = $(prefix + '-list');
     const status = $(prefix + '-storage');
     const addButton = $('add-' + prefix);
     let nextId = 0;
+    let draggedCard;
 
     function editors() {
         return [...list.querySelectorAll('textarea')];
@@ -67,17 +73,21 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName}) {
 
     function save() {
         try {
-            localStorage.setItem(storageKey, JSON.stringify(editors().map(editor => editor.value)));
+            localStorage.setItem(storageKey, JSON.stringify(editors().map(editor => {
+                const missing = editor.closest('details').dataset.missing;
+                return missing ? {source: editor.value, missing} : editor.value;
+            })));
             status.textContent = 'このブラウザーに保存済み';
         } catch {
             status.textContent = 'ブラウザーに保存できませんでした';
         }
     }
 
-    function add(source = '', open = true) {
+    function add(source = '', open = true, missing = '') {
         const card = document.createElement('details');
         card.className = 'dependency-card';
         card.open = open;
+        if (missing) card.dataset.missing = missing;
         const summary = document.createElement('summary');
         const editor = document.createElement('textarea');
         const id = prefix + '-source-' + ++nextId;
@@ -88,6 +98,50 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName}) {
         editor.spellcheck = false;
         editor.wrap = 'off';
         editor.setAttribute('aria-labelledby', summary.id);
+        const name = document.createElement('span');
+        const handle = document.createElement('span');
+        handle.className = 'source-handle';
+        handle.draggable = true;
+        handle.tabIndex = 0;
+        handle.setAttribute('role', 'button');
+        handle.setAttribute('aria-label', '並べ替え。ドラッグ、または上下矢印キー');
+        handle.title = 'ドラッグ、または上下矢印キーで並べ替え';
+        handle.onclick = event => event.preventDefault();
+        handle.onkeydown = event => {
+            const up = event.key === 'ArrowUp';
+            if (!up && event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            const neighbor = up ? card.previousElementSibling : card.nextElementSibling;
+            if (!neighbor) return;
+            list.insertBefore(card, up ? neighbor : neighbor.nextElementSibling);
+            handle.focus();
+            save();
+        };
+        handle.ondragstart = event => {
+            draggedCard = card;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', editor.id);
+        };
+        handle.ondragend = () => { draggedCard = undefined; };
+        card.ondragover = event => {
+            if (!draggedCard || draggedCard === card) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            const {top, height} = card.getBoundingClientRect();
+            card.dataset.drop = event.clientY < top + height / 2 ? 'before' : 'after';
+        };
+        card.ondragleave = event => {
+            if (!card.contains(event.relatedTarget)) delete card.dataset.drop;
+        };
+        card.ondrop = event => {
+            if (!draggedCard || draggedCard === card || !card.dataset.drop) return;
+            event.preventDefault();
+            list.insertBefore(draggedCard, card.dataset.drop === 'before' ? card : card.nextElementSibling);
+            delete card.dataset.drop;
+            draggedCard = undefined;
+            save();
+        };
+        summary.append(handle, name);
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'secondary';
@@ -99,10 +153,14 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName}) {
 
         function updateName() {
             const names = [...new Set([...typeDeclarations(clean(editor.value))].map(match => match[2]))];
-            summary.textContent = names.join(' / ') || (editor.value.trim() ? 'クラス・インターフェース名を検出できません' : emptyName);
+            if (names.includes(card.dataset.missing)) delete card.dataset.missing;
+            name.textContent = card.dataset.missing
+                ? card.dataset.missing + '（未登録のクラス）'
+                : names.join(' / ') || (editor.value.trim() ? 'クラス・インターフェース名を検出できません' : emptyName);
         }
         editor.oninput = () => {
             updateName();
+            onEdit?.();
             save();
         };
         remove.onclick = () => {
@@ -120,8 +178,11 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName}) {
         try {
             const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
             if (Array.isArray(saved)) {
-                for (const source of saved.filter(source => typeof source === 'string')) {
-                    add(source, !source.trim());
+                for (const entry of saved) {
+                    if (typeof entry === 'string') add(entry, !entry.trim());
+                    else if (typeof entry?.source === 'string' && typeof entry.missing === 'string') {
+                        add(entry.source, Boolean(entry.source.trim()), entry.missing);
+                    }
                 }
                 if (editors().length) status.textContent = 'このブラウザーに保存済み';
             }
@@ -135,7 +196,7 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName}) {
         save();
     };
     restore();
-    return {editors, add};
+    return {editors, add, save};
 }
 
 function matchingDelimiter(source, start, open = '(', close = ')') {
@@ -332,8 +393,12 @@ function readPropertyClasses() {
                     const end = matchingDelimiter(definition, start, '{', '}');
                     if (end < 0) break;
                     const accessors = definition.slice(start + 1, end);
-                    if (/(?:^|;)\s*(?:set|init)\s*;/.test(accessors)) {
-                        properties.push({type: member[1].trim(), name: member[2]});
+                    if (/\bget\s*(?:;|\{|=>)/.test(accessors) || /(?:^|;)\s*(?:set|init)\s*;/.test(accessors)) {
+                        properties.push({
+                            type: member[1].trim(),
+                            name: member[2],
+                            writable: /(?:^|;)\s*(?:set|init)\s*;/.test(accessors)
+                        });
                     }
                     members.lastIndex = end + 1;
                 }
@@ -344,9 +409,41 @@ function readPropertyClasses() {
     return classes;
 }
 
+const builtInPropertyTypes = new Set(
+    ('bool byte sbyte char decimal double float int uint nint nuint long ulong short ushort object string dynamic ' +
+     'Boolean Byte SByte Char Decimal Double Single Int16 UInt16 Int32 UInt32 Int64 UInt64 IntPtr UIntPtr Object String ' +
+     'DateTime DateTimeOffset DateOnly TimeOnly TimeSpan Guid Uri Type Version Half BigInteger Nullable ' +
+     'Array List IList IReadOnlyList ICollection IReadOnlyCollection IEnumerable IEnumerator HashSet ISet IReadOnlySet ' +
+     'Dictionary IDictionary IReadOnlyDictionary KeyValuePair Queue Stack Tuple ValueTuple Func Action ' +
+     'Lazy Task ValueTask CancellationToken Memory ReadOnlyMemory Span ReadOnlySpan').split(' ')
+);
+
+function syncMissingPropertyClasses() {
+    const classes = readPropertyClasses();
+    const missing = new Set();
+    for (const properties of classes.values()) {
+        for (const {type} of properties) {
+            for (const [qualified] of type.matchAll(/(?:global::)?@?[A-Za-z_]\w*(?:\.@?[A-Za-z_]\w*)*/g)) {
+                const cleanType = qualified.replace(/^global::/, '');
+                const name = cleanType.split('.').at(-1);
+                if (!cleanType.startsWith('System.') && !builtInPropertyTypes.has(name) && !classes.has(name)) {
+                    missing.add(name);
+                }
+            }
+        }
+    }
+    for (const editor of propertySources.editors()) {
+        const card = editor.closest('details');
+        const expected = card.dataset.missing;
+        if (!expected) continue;
+        if (!missing.delete(expected) && !editor.value.trim()) card.remove();
+    }
+    for (const name of missing) propertySources.add('', false, name);
+}
+
 function propertyValue(type, classes, indent, ancestors = []) {
     const name = type.replace(/\?$/, '').trim().split('.').at(-1);
-    const properties = classes.get(name);
+    const properties = classes.get(name)?.filter(property => property.writable);
     if (!properties?.length || ancestors.includes(name)) return val(type);
     const next = [...ancestors, name];
     return 'new ' + type.replace(/\?$/, '').trim() + '\n' + indent + '{\n'
@@ -554,8 +651,10 @@ const propertySources = sourceRegistry({
     prefix: 'property',
     storageKey: 'unitgenerater.property-sources.v1',
     placeholder: 'public class User { public string Name { get; init; } }',
-    emptyName: 'プロパティクラスを貼り付け'
+    emptyName: 'プロパティクラスを貼り付け',
+    onEdit: syncMissingPropertyClasses
 });
+syncMissingPropertyClasses();
 $('result-mode').onchange = () => {
     const mode = $('result-mode').value;
     const showAnalysis = mode === 'analysis';
