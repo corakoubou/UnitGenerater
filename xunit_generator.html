@@ -317,7 +317,84 @@ function saveCheckboxState(key, value) {
     }
 }
 
+const useCSharp = window.unitGeneraterCSharp === true;
+let scanRequest = 0;
+let trackingRequest = 0;
+let generationRequest = 0;
+
+function analyzerRequest() {
+    return {
+        source: $('src').value,
+        dependencies: dependencySources.editors().map(editor => editor.value),
+        propertyClasses: propertySources.editors().map(editor => editor.value),
+        selected: [...$('methods').querySelectorAll('input:checked')].map(checkbox => Number(checkbox.value)),
+        options: {
+            returnValue: $('ret').checked, callCount: $('count').checked, json: $('json').checked,
+            memberData: $('data').checked, recordData: $('record-data').checked,
+            required: $('required-record-properties').checked, direct: $('direct-record-data').checked,
+            multiline: $('record-layout').value === 'multiline', recordList: $('record-list-data').checked,
+            track: $('track-return-properties').checked
+        }
+    };
+}
+
+async function requestAnalysis(action, input) {
+    const response = await fetch('/api/' + action, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(input)
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+}
+
+function displayTracking(response) {
+    const message = $('track-return-properties').checked
+        ? '追跡した戻り値変数はありません'
+        : '「モック戻り値の使用プロパティを追跡」がオフです。';
+    showTrackingAnalysis(response.tracking, response.tracking ? '' : message);
+}
+
+async function scanWithCSharp() {
+    const id = ++scanRequest;
+    const input = analyzerRequest();
+    try {
+        const response = await requestAnalysis('analyze', input);
+        if (id !== scanRequest || input.source !== $('src').value) return;
+        scannedSource = input.source;
+        cls = response.className;
+        methods = response.methods;
+        if (!cls) {
+            $('methods').textContent = '未抽出';
+            $('status').textContent = 'クラスが見つかりません';
+        } else {
+            displayMethods(response.namespace, response.constructorCount);
+        }
+        showConstructor(scannedSource, response.constructor,
+            cls ? 'コンストラクターを抽出できませんでした' : 'テスト対象クラスが見つかりません');
+        refreshTrackingAnalysis();
+    } catch (error) {
+        if (id === scanRequest) $('status').textContent = 'C# 解析に失敗しました（' + error.message + '）';
+    }
+}
+
+async function generateWithCSharp() {
+    const id = ++generationRequest;
+    const input = analyzerRequest();
+    try {
+        const result = await requestAnalysis('generate', input);
+        if (id !== generationRequest || input.source !== $('src').value) return;
+        outputEditor('code').value = result.code;
+        outputEditor('methods').value = result.methods;
+        outputEditor('method-only').value = result.methodOnly;
+        outputEditor('parameters').value = result.parameters;
+        renderTemplate();
+        $('msg').textContent = '';
+    } catch (error) {
+        if (id === generationRequest) $('status').textContent = 'C# コード生成に失敗しました（' + error.message + '）';
+    }
+}
+
 function scan() {
+    if (useCSharp) return scanWithCSharp();
     scannedSource = $('src').value;
     const source = clean(scannedSource);
     const match = source.match(/\bclass\s+(\w+)/);
@@ -358,6 +435,11 @@ function scan() {
     }
 
     const namespace = source.match(/\bnamespace\s+([\w.]+)\s*[;{]/)?.[1] ?? '';
+    displayMethods(namespace, ctor.length);
+    refreshTrackingAnalysis();
+}
+
+function displayMethods(namespace, constructorCount) {
     const selectionKey = 'unitgenerater.method-checks.v1:' + JSON.stringify([namespace, cls]);
     const savedSelection = readCheckboxState(selectionKey);
     const excluded = new Set(Array.isArray(savedSelection) ? savedSelection : []);
@@ -378,8 +460,7 @@ function scan() {
         label.append(checkbox, ' ' + method.type + ' ' + method.name + '(' + method.args.map(argument => argument.type + ' ' + argument.name).join(', ') + ')');
         box.append(label);
     });
-    $('status').textContent = cls + ' / ' + methods.length + ' メソッド / ' + ctor.length + ' コンストラクタ引数';
-    refreshTrackingAnalysis();
+    $('status').textContent = cls + ' / ' + methods.length + ' メソッド / ' + constructorCount + ' コンストラクタ引数';
 }
 
 function argumentTypes(method, invocationStart, argumentsList) {
@@ -489,6 +570,17 @@ function refreshTrackingAnalysis() {
     if (!$('track-return-properties').checked) {
         showTrackingAnalysis('', '「モック戻り値の使用プロパティを追跡」がオフです。');
         return;
+    }
+    if (useCSharp) {
+        const id = ++trackingRequest;
+        const input = analyzerRequest();
+        return requestAnalysis('analyze', input).then(response => {
+            if (id === trackingRequest && $('result-mode').value === 'analysis' &&
+                $('track-return-properties').checked && input.source === $('src').value) displayTracking(response);
+        }).catch(error => {
+            if (id === trackingRequest && input.source === $('src').value)
+                showTrackingAnalysis('', 'C# 解析に失敗しました（' + error.message + '）');
+        });
     }
     readDependencySignatures();
     const propertyClasses = readPropertyClasses();
@@ -927,6 +1019,7 @@ function readDependencySignatures() {
 }
 
 function generate() {
+    if (useCSharp) return generateWithCSharp();
     readDependencySignatures();
     const propertyClasses = readPropertyClasses();
     const selected = [...$('methods').querySelectorAll('input:checked')].map(checkbox => methods[Number(checkbox.value)]);
@@ -1210,15 +1303,22 @@ $('src').oninput = () => {
         scan();
     }
 };
-$('scan').onclick=scan;$('gen').onclick=()=>{if(!methods.length)scan();if(methods.length)generate()};$('sample').onclick=()=>{$('src').value='public class UserService\n{\n    private readonly IUserRepository _repository;\n    public UserService(IUserRepository repository)\n    {\n        _repository = repository;\n    }\n    public async Task<User> GetUserAsync(int userId)\n    {\n        return await _repository.GetUserAsync(userId);\n    }\n}';const dependencySample='public interface IUserRepository\n{\n    Task<User> GetUserAsync(int userId);\n}\npublic class User { public int Id { get; set; } }';
+$('scan').onclick=scan;$('gen').onclick=async()=>{
+    if (!methods.length || (useCSharp && scannedSource !== $('src').value)) {
+        if (useCSharp) await scan();
+        else scan();
+    }
+    if (methods.length && (!useCSharp || scannedSource === $('src').value)) return generate();
+};$('sample').onclick=async()=>{$('src').value='public class UserService\n{\n    private readonly IUserRepository _repository;\n    public UserService(IUserRepository repository)\n    {\n        _repository = repository;\n    }\n    public async Task<User> GetUserAsync(int userId)\n    {\n        return await _repository.GetUserAsync(userId);\n    }\n}';const dependencySample='public interface IUserRepository\n{\n    Task<User> GetUserAsync(int userId);\n}\npublic class User { public int Id { get; set; } }';
     const editors = dependencySources.editors();
     if (!editors.some(editor => [...typeDeclarations(clean(editor.value))].some(match => match[2] === 'IUserRepository'))) {
         const editor = editors.find(editor => !editor.value.trim()) ?? dependencySources.add();
         editor.value = dependencySample;
         editor.oninput();
     }
-    scan();
-    generate();
+    if (useCSharp) await scan();
+    else scan();
+    return generate();
 };
 $('copy').onclick = async () => {
     const mode = $('result-mode').value;
