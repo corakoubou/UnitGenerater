@@ -38,7 +38,7 @@
 <p id="held-status" class="muted" role="status" hidden></p>
 </div>
 <p id="property-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
-</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar" id="generation-settings"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label><label title="C# 11 以降"><input type="checkbox" id="required-record-properties"> record のプロパティを required にする</label><label><input type="checkbox" id="direct-record-data" checked> record のプロパティを直接参照</label><label for="record-layout">record の get / init</label><select id="record-layout"><option value="inline">一行</option><option value="multiline">複数行</option></select></div><p id="checkbox-storage-status" class="muted" role="status" hidden></p><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
+</div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar" id="generation-settings"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label><label><input type="checkbox" id="record-list-data"> record のケースをリストに直接記述</label><label><input type="checkbox" id="track-return-properties"> モック戻り値の使用プロパティを追跡</label><label title="C# 11 以降"><input type="checkbox" id="required-record-properties"> record のプロパティを required にする</label><label><input type="checkbox" id="direct-record-data" checked> record のプロパティを直接参照</label><label for="record-layout">record の get / init</label><select id="record-layout"><option value="inline">一行</option><option value="multiline">複数行</option></select></div><p id="checkbox-storage-status" class="muted" role="status" hidden></p><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
 <div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストクラス全体</option><option value="methods">テストメソッド＋パラメーター</option><option value="method-only">テストメソッドのみ</option><option value="parameters">パラメーターのみ</option><option value="template">テンプレート出力</option><option value="analysis">分析結果</option></select></div>
 <div id="code-panel"><div class="bar"><button id="copy">コピー</button><button class="secondary" id="save">.cs 保存</button><span id="msg" class="muted"></span></div><div id="full-code"><label for="out">生成された C#（編集可能）</label><textarea id="out" spellcheck="false"></textarea></div>
 <div id="method-code" hidden><label for="out-methods">既存のテストクラスに貼り付けるコード（編集可能）</label><textarea id="out-methods" spellcheck="false"></textarea><p class="muted">貼り付け先のクラスで <code>_output</code> と必要な <code>using</code> を用意してください。</p></div><div id="method-only-code" hidden><label for="out-method-only">テストメソッド（編集可能）</label><textarea id="out-method-only" spellcheck="false"></textarea><p class="muted">テストデータは「パラメーターのみ」からコピーできます。</p></div>
@@ -457,7 +457,7 @@ function dependencyCalls(method, propertyClasses) {
             const type = signature?.type ?? 'undefined';
             const resultType = unwrap(type);
             const properties = resultType ? propertyClasses.get(propertyClassName(resultType))?.properties : null;
-            const trace = properties?.length ? traceReturnProperties(method, invocation.index, end, type, properties) : null;
+            const trace = $('track-return-properties').checked && properties?.length ? traceReturnProperties(method, invocation.index, end, type, properties) : null;
             const propertyNames = trace?.propertyNames ?? null;
             const previous = seen.get(key);
             if (previous) {
@@ -486,6 +486,10 @@ function refreshTrackingAnalysis() {
         return;
     }
 
+    if (!$('track-return-properties').checked) {
+        showTrackingAnalysis('', '「モック戻り値の使用プロパティを追跡」がオフです。');
+        return;
+    }
     readDependencySignatures();
     const propertyClasses = readPropertyClasses();
     const contexts = repositoryContexts();
@@ -600,7 +604,12 @@ function readPropertyClasses() {
                     members.lastIndex = (initializer?.semicolon ?? end) + 1;
                 }
             }
-            classes.set(declaration[2], {properties});
+            const constructor = findConstructor(definition, declaration[2]);
+            const isAbstract = /\b(?:abstract|static)\s+(?:partial\s+)?$/.test(source.slice(0, declaration.index));
+            const hasPrimaryConstructor = declaration[0].split(':')[0].includes('(');
+            const hasDefaultConstructor = !isAbstract && !hasPrimaryConstructor && (!constructor ||
+                (!constructor.parameters.trim() && /^public\b/.test(definition.slice(constructor.start))));
+            classes.set(declaration[2], {properties, hasDefaultConstructor});
         }
     }
     return classes;
@@ -661,6 +670,19 @@ function propertyValue(type, classes, indent, propertyNames = null, ancestors = 
             return indent + '    ' + property.name + ' = ' + value + ',\n';
         }).join('')
         + indent + '}';
+}
+
+function testDataValue(argument, classes, indent, useRecord) {
+    if (argument.defaultValue !== undefined) return argument.defaultValue;
+    const {type, propertyNames, mockReturn} = argument;
+    if (!useRecord && !mockReturn) return propertyValue(type, classes, indent);
+    const info = classes.get(propertyClassName(type));
+    if (!info?.properties) return propertyValue(type, classes, indent);
+    if (!info.hasDefaultConstructor) return val(type);
+    if (propertyNames?.length || info.properties.some(property => property.required)) {
+        return propertyValue(type, classes, indent, propertyNames);
+    }
+    return useRecord ? 'new()' : 'new ' + type.replace(/\?$/, '').trim() + '()';
 }
 
 function repositoryContexts() {
@@ -746,7 +768,7 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
     const setups = calls.map(call => {
         const type = unwrap(call.type);
         const valueName = type ? reserveName('returnData_' + call.name) : '';
-        if (type) args.push({type, name: valueName, propertyNames: call.propertyNames});
+        if (type) args.push({type, name: valueName, mockReturn: true, propertyNames: call.propertyNames});
 
         const countName = isReturnTest ? '' : reserveName('expectedCallCount_' + call.name);
         const expectedArguments = isReturnTest ? [] : call.args.map((argument, argumentIndex) => ({
@@ -759,27 +781,45 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
     if (isReturnTest) args.push({type: unwrap(method.type), name: 'expected'});
 
     const useRecord = $('record-data').checked;
-    const valueIndent = '            ';
-    const data = [JSON.stringify(display), ...args.slice(1).map(argument => argument.defaultValue ?? propertyValue(argument.type, propertyClasses, valueIndent, argument.propertyNames))];
+    const recordList = useRecord && $('record-list-data').checked;
+    const required = useRecord && $('required-record-properties').checked;
+    const valueIndent = required ? (recordList ? '                    ' : '            ') : useRecord ? '        ' : '            ';
+    const data = [JSON.stringify(display), ...args.slice(1).map(argument => testDataValue(argument, propertyClasses, valueIndent, useRecord))];
     const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
     const useMemberData = useRecord || $('data').checked || !canInline;
     const recordName = name + '_DataRecord';
     const accessors = $('record-layout').value === 'multiline'
         ? '\n        {\n            get;\n            init;\n        }'
         : ' { get; init; }';
-    const propertyModifier = $('required-record-properties').checked ? 'public required ' : 'public ';
+    const propertyModifier = required ? 'public required ' : 'public ';
     const recordDefinition = useRecord
         ? '    public record ' + recordName + '\n    {\n'
-            + args.map(argument => '        ' + propertyModifier + argument.type + ' ' + argument.name + accessors + '\n').join('')
+            + args.map((argument, index) => {
+                const initializer = required ? '' : ' = ' + (index === 0 ? 'string.Empty' : data[index]) + ';';
+                return '        ' + propertyModifier + argument.type + ' ' + argument.name + accessors + initializer + '\n';
+            }).join('')
             + '    }\n\n'
         : '';
     let dataDefinition = '';
-    if (useRecord) {
+    if (recordList) {
+        dataDefinition = recordDefinition + '    public static IEnumerable<object[]> ' + name + 'Data =>\n'
+            + '        new List<object[]>\n        {\n'
+            + '            new object[]\n            {\n'
+            + '                new ' + recordName + '\n                {\n'
+            + '                    testCase = ' + data[0] + ',\n'
+            + (required ? args.slice(1).map((argument, index) => valueIndent + argument.name + ' = ' + data[index + 1] + ',\n').join('') : '')
+            + '                },\n'
+            + '            },\n'
+            + '        };\n\n';
+    } else if (useRecord) {
+        const baseline = required
+            ? 'new ' + recordName + '\n        {\n'
+                + args.map((argument, index) => valueIndent + argument.name + ' = ' + (index === 0 ? 'string.Empty' : data[index]) + ',\n').join('')
+                + '        }'
+            : 'new ' + recordName + '()';
         dataDefinition = recordDefinition + '    public static IEnumerable<object[]> ' + name + 'Data()\n'
             + '    {\n'
-            + '        var baseline = new ' + recordName + '\n        {\n'
-            + args.map((argument, index) => valueIndent + argument.name + ' = ' + (index === 0 ? 'string.Empty' : data[index]) + ',\n').join('')
-            + '        };\n\n'
+            + '        var baseline = ' + baseline + ';\n\n'
             + '        var cases = new List<object[]>();\n'
             + '        var firstCase = baseline with\n        {\n'
             + '            testCase = ' + data[0] + ',\n'
@@ -1142,6 +1182,7 @@ for (const checkbox of generationChecks) {
     }
     checkbox.onchange = () => {
         saveCheckboxState(generationCheckKey, Object.fromEntries(generationChecks.map(input => [input.id, input.checked])));
+        if (checkbox.id === 'track-return-properties') refreshTrackingAnalysis();
     };
 }
 
