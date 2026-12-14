@@ -397,10 +397,62 @@ function argumentTypes(method, invocationStart, argumentsList) {
     });
 }
 
-function dependencyCalls(method) {
+function localAssignment(source, end) {
+    const prefix = source.slice(0, end);
+    const assignment = prefix.match(/(?<![.\w@])(@?\w+)\s*=\s*(await\s+)?$/);
+    if (!assignment) return null;
+
+    const before = prefix.slice(0, assignment.index);
+    const hasType = /(?:^|[;{}])\s*(?:global::)?[\w@.]+(?:\s*<[^;{}=]+>)?(?:\s*[?\[\],]+)*\s+$/.test(before);
+    const alreadyLocal = !hasType && argumentTypes({body: source, args: []}, assignment.index, [assignment[1]])[0].type !== 'undefined';
+    return hasType || alreadyLocal ? {name: assignment[1], awaited: Boolean(assignment[2])} : null;
+}
+
+function usedReturnProperties(method, start, end, type) {
+    const source = method.body;
+    const target = localAssignment(source, start);
+    if (!target || (asyncType(type) && !target.awaited)) return null;
+    const terminator = source.slice(end + 1).match(/^\s*(?:\.\s*ConfigureAwait\s*\(\s*(?:true|false)\s*\)\s*)?;/);
+    if (!terminator) return null;
+
+    const aliases = new Map([[target.name, []]]);
+    const paths = [];
+    const tokens = /@?[A-Za-z_]\w*/g;
+    tokens.lastIndex = end + 1 + terminator[0].length;
+    for (let token; (token = tokens.exec(source));) {
+        if (!aliases.has(token[0]) || source.slice(0, token.index).trimEnd().endsWith('.')) continue;
+        const path = [...aliases.get(token[0])];
+        const originalLength = path.length;
+        const member = /\s*\??\.\s*(@?\w+)(?!\w)\s*/y;
+        member.lastIndex = tokens.lastIndex;
+        for (let next; (next = member.exec(source));) {
+            if (/^(?:\(|<[^;{}]+>\s*\()/.test(source.slice(member.lastIndex))) break;
+            path.push(next[1]);
+            tokens.lastIndex = member.lastIndex;
+        }
+        const remaining = source.slice(tokens.lastIndex);
+        if (/^\s*;/.test(remaining)) {
+            const alias = localAssignment(source, token.index);
+            if (alias && !alias.awaited) {
+                if (aliases.has(alias.name)) return null;
+                aliases.set(alias.name, path);
+                continue;
+            }
+        }
+        if (path.length > originalLength || path.length && !/^\s*=(?!=|>)/.test(remaining)) {
+            paths.push(path);
+        } else if (!/^\s*(?:(?:==|!=)\s*null\b|is\s+(?:not\s+)?null\b)/.test(remaining)) {
+            // Passing, returning, overwriting or invoking a method on the whole value can use any property.
+            return null;
+        }
+    }
+    return paths;
+}
+
+function dependencyCalls(method, propertyClasses) {
     const calls = [];
     for (const dependency of ctor) {
-        const seen = new Set();
+        const seen = new Map();
         for (const invocation of method.body.matchAll(/(?<![\w@.])(?:this\s*\.\s*)?(@?\w+)\s*\??\.\s*(\w+)\s*\(/g)) {
             if (!dependency.receivers.has(invocation[1])) continue;
             const start = invocation.index + invocation[0].length - 1;
@@ -418,10 +470,18 @@ function dependencyCalls(method) {
             const signature = matching.length === 1 ? matching[0] : null;
             const args = signature ? signature.args : inferred;
             const key = JSON.stringify([name, ...args.map(argument => argument.type)]);
-            if (seen.has(key)) continue;
-            seen.add(key);
             const type = signature?.type ?? 'undefined';
-            calls.push({dependency, name, type, args});
+            const resultType = unwrap(type);
+            const paths = resultType && propertyClasses.has(propertyClassName(resultType))
+                ? usedReturnProperties(method, invocation.index, end, type) : null;
+            const previous = seen.get(key);
+            if (previous) {
+                previous.paths = previous.paths && paths ? [...previous.paths, ...paths] : null;
+            } else {
+                const call = {dependency, name, type, args, paths};
+                seen.set(key, call);
+                calls.push(call);
+            }
         }
     }
     return calls;
@@ -469,7 +529,7 @@ function readPropertyClasses() {
         for (const declaration of typeDeclarations(source)) {
             if (declaration[1] === 'interface') continue;
             const definition = body(source, declaration.index + declaration[0].length - 1);
-            const members = /[{}]|\bpublic\s+(?:(?:required|virtual|override|new|sealed)\s+)*((?:global::)?[\w@.]+(?:\s*<[^{};=]+>)?(?:\s*(?:\?|\[,*\]))*)\s+(@?\w+)\s*(?=\{)/g;
+            const members = /[{}]|\bpublic\s+((?:(?:required|virtual|override|new|sealed)\s+)*)((?:global::)?[\w@.]+(?:\s*<[^{};=]+>)?(?:\s*(?:\?|\[,*\]))*)\s+(@?\w+)\s*(?=\{)/g;
             const properties = [];
             let depth = 0;
             for (let member; (member = members.exec(definition));) {
@@ -482,8 +542,9 @@ function readPropertyClasses() {
                     const accessors = definition.slice(start + 1, end);
                     if (/\bget\s*(?:;|\{|=>)/.test(accessors) || /(?:^|;)\s*(?:set|init)\s*;/.test(accessors)) {
                         properties.push({
-                            type: member[1].trim(),
-                            name: member[2],
+                            type: member[2].trim(),
+                            name: member[3],
+                            required: /\brequired\b/.test(member[1]),
                             writable: /(?:^|;)\s*(?:set|init)\s*;/.test(accessors)
                         });
                     }
@@ -528,14 +589,27 @@ function syncMissingPropertyClasses() {
     for (const name of missing) propertySources.add('', false, name);
 }
 
-function propertyValue(type, classes, indent, ancestors = []) {
-    const name = type.replace(/\?$/, '').trim().split('.').at(-1);
+function propertyClassName(type) {
+    return type.replace(/\?$/, '').trim().split(/\.|::/).at(-1);
+}
+
+function propertyValue(type, classes, indent, paths = null, ancestors = []) {
+    const name = propertyClassName(type);
     const properties = classes.get(name)?.filter(property => property.writable);
     if (!properties?.length || ancestors.includes(name)) return val(type);
     const next = [...ancestors, name];
+    const selected = paths ? properties.filter(property =>
+        property.required || paths.some(path => path[0] === property.name)
+    ) : properties;
+    if (!selected.length) return 'new ' + type.replace(/\?$/, '').trim() + '()';
+
     return 'new ' + type.replace(/\?$/, '').trim() + '\n' + indent + '{\n'
-        + properties.map(property => indent + '    ' + property.name + ' = '
-            + propertyValue(property.type, classes, indent + '    ', next) + ',\n').join('')
+        + selected.map(property => {
+            const nested = paths?.filter(path => path[0] === property.name).map(path => path.slice(1));
+            const nestedPaths = nested?.length && nested.every(path => path.length) ? nested : null;
+            return indent + '    ' + property.name + ' = '
+                + propertyValue(property.type, classes, indent + '    ', nestedPaths, next) + ',\n';
+        }).join('')
         + indent + '}';
 }
 
@@ -622,7 +696,7 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
     const setups = calls.map((call, index) => {
         const type = unwrap(call.type);
         const valueName = type ? reserveName('returnData_' + call.name) : '';
-        if (type) args.push({type, name: valueName});
+        if (type) args.push({type, name: valueName, paths: call.paths});
 
         const countName = isReturnTest ? '' : reserveName('expectedCallCount' + index);
         const expectedArguments = isReturnTest ? [] : call.args.map((argument, argumentIndex) => ({
@@ -636,7 +710,7 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
 
     const useRecord = $('record-data').checked;
     const valueIndent = useRecord ? '                    ' : '            ';
-    const data = [JSON.stringify(display), ...args.slice(1).map(argument => argument.defaultValue ?? propertyValue(argument.type, propertyClasses, valueIndent))];
+    const data = [JSON.stringify(display), ...args.slice(1).map(argument => argument.defaultValue ?? propertyValue(argument.type, propertyClasses, valueIndent, argument.paths))];
     const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
     const useMemberData = useRecord || $('data').checked || !canInline;
     const recordName = name + '_DataRecord';
@@ -758,7 +832,7 @@ function generate() {
     const usedContexts = new Map();
     for (const method of selected) {
         const databaseContexts = accessedContexts(method, contexts);
-        const calls = method.static ? [] : dependencyCalls(method).filter(call => !contexts.has(call.dependency));
+        const calls = method.static ? [] : dependencyCalls(method, propertyClasses).filter(call => !contexts.has(call.dependency));
         const kinds = [];
         if ($('ret').checked && unwrap(method.type)) kinds.push('ReturnValue');
         if ($('count').checked && calls.length) kinds.push('CallCount');
