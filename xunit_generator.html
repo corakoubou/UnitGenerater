@@ -545,13 +545,32 @@ function mockArguments(call) {
     return call.args.map(argument => 'It.IsAny<' + argument.type + '>()').join(', ');
 }
 
+function propertyInitializer(source, afterAccessor) {
+    const assignment = source.slice(afterAccessor).match(/^\s*=\s*/);
+    if (!assignment) return null;
+    const start = afterAccessor + assignment[0].length;
+    let depth = 0;
+    for (let index = start; index < source.length; index++) {
+        const token = source[index];
+        if (token === ';' && depth === 0) {
+            const expression = source.slice(start, index).trimEnd();
+            return expression ? {start, end: start + expression.length, semicolon: index} : null;
+        }
+        if ('([{'.includes(token)) depth++;
+        if (')]}'.includes(token)) depth--;
+        if (depth < 0) break;
+    }
+    return null;
+}
+
 function readPropertyClasses() {
     const classes = new Map();
     for (const editor of propertySources.editors()) {
         const source = clean(editor.value);
         for (const declaration of typeDeclarations(source)) {
             if (declaration[1] === 'interface') continue;
-            const definition = body(source, declaration.index + declaration[0].length - 1);
+            const definitionStart = declaration.index + declaration[0].length;
+            const definition = body(source, definitionStart - 1);
             if (declaration[1] === 'enum') {
                 const firstMember = definition.match(/^\s*(?:\[[^\]]*\]\s*)*(@?[A-Za-z_]\w*)/)?.[1];
                 classes.set(declaration[2], {enumMember: firstMember});
@@ -568,15 +587,17 @@ function readPropertyClasses() {
                     const end = matchingDelimiter(definition, start, '{', '}');
                     if (end < 0) break;
                     const accessors = definition.slice(start + 1, end);
+                    const initializer = propertyInitializer(definition, end + 1);
                     if (/\bget\s*(?:;|\{|=>)/.test(accessors) || /(?:^|;)\s*(?:set|init)\s*;/.test(accessors)) {
                         properties.push({
                             type: member[2].trim(),
                             name: member[3],
+                            initializer: initializer ? editor.value.slice(definitionStart + initializer.start, definitionStart + initializer.end) : undefined,
                             required: /\brequired\b/.test(member[1]),
                             writable: /(?:^|;)\s*(?:set|init)\s*;/.test(accessors)
                         });
                     }
-                    members.lastIndex = end + 1;
+                    members.lastIndex = (initializer?.semicolon ?? end) + 1;
                 }
             }
             classes.set(declaration[2], {properties});
@@ -635,8 +656,10 @@ function propertyValue(type, classes, indent, propertyNames = null, ancestors = 
     if (!selected.length) return 'new ' + declaredType + '()';
 
     return 'new ' + declaredType + '\n' + indent + '{\n'
-        + selected.map(property => indent + '    ' + property.name + ' = '
-            + propertyValue(property.type, classes, indent + '    ', null, next) + ',\n').join('')
+        + selected.map(property => {
+            const value = property.initializer ?? propertyValue(property.type, classes, indent + '    ', null, next);
+            return indent + '    ' + property.name + ' = ' + value + ',\n';
+        }).join('')
         + indent + '}';
 }
 
