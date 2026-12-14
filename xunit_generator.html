@@ -417,13 +417,14 @@ function usedReturnProperties(method, start, end, type) {
 
     const aliases = new Map([[target.name, []]]);
     const paths = [];
+    const aliasedPaths = [];
     const tokens = /@?[A-Za-z_]\w*/g;
     tokens.lastIndex = end + 1 + terminator[0].length;
     for (let token; (token = tokens.exec(source));) {
         if (!aliases.has(token[0]) || source.slice(0, token.index).trimEnd().endsWith('.')) continue;
         const path = [...aliases.get(token[0])];
         const originalLength = path.length;
-        const member = /\s*\??\.\s*(@?\w+)(?!\w)\s*/y;
+        const member = /\s*(?:!\s*)?\??\.\s*(@?\w+)(?!\w)\s*/y;
         member.lastIndex = tokens.lastIndex;
         for (let next; (next = member.exec(source));) {
             if (/^(?:\(|<[^;{}]+>\s*\()/.test(source.slice(member.lastIndex))) break;
@@ -436,6 +437,7 @@ function usedReturnProperties(method, start, end, type) {
             if (alias && !alias.awaited) {
                 if (aliases.has(alias.name)) return null;
                 aliases.set(alias.name, path);
+                if (path.length > originalLength) aliasedPaths.push(path);
                 continue;
             }
         }
@@ -446,7 +448,12 @@ function usedReturnProperties(method, start, end, type) {
             return null;
         }
     }
-    return paths;
+    // Preserve a property assigned to an alias even if the alias is never used.
+    // If the alias is used, its more specific property paths determine the initializer.
+    const observedPaths = [...paths, ...aliasedPaths];
+    return paths.concat(aliasedPaths.filter(alias => !observedPaths.some(path =>
+        path.length > alias.length && alias.every((member, index) => member === path[index])
+    )));
 }
 
 function dependencyCalls(method, propertyClasses) {
