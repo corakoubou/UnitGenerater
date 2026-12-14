@@ -8,6 +8,10 @@
 .dependency-card{min-width:0;background:#182235;border:1px solid #475569;border-radius:8px;padding:10px 12px}
 .dependency-card summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600;color:#dbeafe}
 .source-handle{float:right;padding:1px 6px;margin-left:8px;color:#a5b4c8;cursor:grab;user-select:none}
+.hold-property{float:right;padding:2px 8px}
+#held-properties{list-style:none;margin:8px 0;padding:0}
+#held-properties li{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:6px 10px;border-bottom:1px solid #475569;overflow-wrap:anywhere}
+#held-properties button{padding:4px 8px;flex-shrink:0}
 .source-handle::before{content:"⋮⋮"}
 .dependency-card[data-drop="before"]{box-shadow:0 -3px #60a5fa}
 .dependency-card[data-drop="after"]{box-shadow:0 3px #60a5fa}
@@ -28,6 +32,11 @@
 <div class="dependency-heading"><h3 id="property-heading">プロパティクラス <span class="muted">任意</span></h3><button type="button" class="secondary" id="add-property">＋ クラスを登録</button></div>
 <p class="muted dependency-help">テストデータに使うクラスと、そのプロパティが参照するクラスを登録できます。</p>
 <div id="property-list"></div>
+<div id="held-controls" hidden>
+<label><input type="checkbox" id="show-held" checked> 保留中のクラスを表示 <span id="held-count"></span></label>
+<ul id="held-properties" aria-label="保留中のクラス"></ul>
+<p id="held-status" class="muted" role="status" hidden></p>
+</div>
 <p id="property-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
 </div><div class="bar"><button id="scan">メソッドを抽出</button><button class="secondary" id="sample">サンプル入力</button></div><label>テスト対象メソッド</label><div id="methods" class="muted">未抽出</div><label>生成設定</label><div class="bar"><label><input type="checkbox" id="ret" checked> 戻り値テスト</label><label><input type="checkbox" id="count" checked> 呼び出し回数テスト</label><label><input type="checkbox" id="json" checked> JSON比較</label><label><input type="checkbox" id="data" checked> MemberData</label><label><input type="checkbox" id="record-data"> record 形式（MemberData）</label><label title="C# 11 以降"><input type="checkbox" id="required-record-properties"> record のプロパティを required にする</label><label><input type="checkbox" id="direct-record-data" checked> record のプロパティを直接参照</label><label for="record-layout">record の get / init</label><select id="record-layout"><option value="inline">一行</option><option value="multiline">複数行</option></select></div><p id="status" class="muted"></p><button id="gen">テストコード生成</button></section><section><h2>02 / 結果</h2>
 <div class="bar"><label for="result-mode">表示モード</label><select id="result-mode"><option value="code">テストクラス全体</option><option value="methods">テストメソッド＋パラメーター</option><option value="method-only">テストメソッドのみ</option><option value="parameters">パラメーターのみ</option><option value="template">テンプレート出力</option><option value="analysis">分析結果</option></select></div>
@@ -70,7 +79,7 @@ function typeDeclarations(source) {
     return source.matchAll(/\b(interface|class|record)\s+(?:class\s+|struct\s+)?(@?\w+)[^;{}]*\{/g);
 }
 
-function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit}) {
+function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit, onHold}) {
     const list = $(prefix + '-list');
     const status = $(prefix + '-storage');
     const addButton = $('add-' + prefix);
@@ -152,6 +161,23 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit}) {
             save();
         };
         summary.append(handle, name);
+        const hold = missing && onHold ? document.createElement('button') : null;
+        if (hold) {
+            hold.type = 'button';
+            hold.className = 'secondary hold-property';
+            hold.textContent = '保留';
+            hold.setAttribute('aria-label', missing + ' を保留');
+            hold.onclick = event => {
+                event.preventDefault();
+                event.stopPropagation();
+                onHold(card.dataset.missing, editor.value);
+                card.remove();
+                if (!editors().length) add();
+                save();
+                $('show-held').focus();
+            };
+            summary.insertBefore(hold, name);
+        }
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'secondary';
@@ -163,7 +189,10 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit}) {
 
         function updateName() {
             const names = [...new Set([...typeDeclarations(clean(editor.value))].map(match => match[2]))];
-            if (names.includes(card.dataset.missing)) delete card.dataset.missing;
+            if (names.includes(card.dataset.missing)) {
+                delete card.dataset.missing;
+                hold?.remove();
+            }
             name.textContent = card.dataset.missing
                 ? card.dataset.missing + '（未登録のクラス）'
                 : names.join(' / ') || (editor.value.trim() ? 'クラス・インターフェース名を検出できません' : emptyName);
@@ -455,7 +484,7 @@ function syncMissingPropertyClasses() {
             for (const [qualified] of type.matchAll(/(?:global::)?@?[A-Za-z_]\w*(?:\.@?[A-Za-z_]\w*)*/g)) {
                 const cleanType = qualified.replace(/^global::/, '');
                 const name = cleanType.split('.').at(-1);
-                if (!cleanType.startsWith('System.') && !builtInPropertyTypes.has(name) && !classes.has(name)) {
+                if (!cleanType.startsWith('System.') && !builtInPropertyTypes.has(name) && !classes.has(name) && !heldProperties.has(name)) {
                     missing.add(name);
                 }
             }
@@ -851,14 +880,89 @@ const dependencySources = sourceRegistry({
     placeholder: 'public interface IUserRepository { … }',
     emptyName: '依存先コードを貼り付け'
 });
+const heldPropertyStorageKey = 'unitgenerater.held-property-classes.v1';
+const heldProperties = new Map();
+function showHeldStorageError(message) {
+    $('held-status').hidden = false;
+    $('held-status').textContent = message;
+    $('held-controls').hidden = false;
+}
+
+try {
+    const saved = JSON.parse(localStorage.getItem(heldPropertyStorageKey) ?? '{}');
+    if (Array.isArray(saved?.classes)) {
+        for (const entry of saved.classes) {
+            if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string') {
+                heldProperties.set(entry[0], entry[1]);
+            }
+        }
+        $('show-held').checked = saved.visible !== false;
+    }
+} catch {
+    showHeldStorageError('保留の設定を読み込めませんでした');
+}
+
+function saveHeldProperties() {
+    try {
+        localStorage.setItem(heldPropertyStorageKey, JSON.stringify({
+            classes: [...heldProperties],
+            visible: $('show-held').checked
+        }));
+        $('held-status').hidden = true;
+    } catch {
+        showHeldStorageError('保留の設定をこのブラウザーに保存できませんでした');
+    }
+}
+
+function renderHeldProperties() {
+    $('held-controls').hidden = !heldProperties.size && $('held-status').hidden;
+    $('held-count').textContent = '（' + heldProperties.size + '件）';
+    $('held-properties').hidden = !$('show-held').checked;
+    const items = [];
+    for (const [name, draft] of heldProperties) {
+        const row = document.createElement('li');
+        const text = document.createElement('span');
+        text.textContent = name;
+        const resume = document.createElement('button');
+        resume.type = 'button';
+        resume.className = 'secondary';
+        resume.textContent = '保留解除';
+        resume.setAttribute('aria-label', name + ' の保留を解除');
+        resume.onclick = () => {
+            heldProperties.delete(name);
+            const editor = propertySources.add(draft, true, name);
+            syncMissingPropertyClasses();
+            propertySources.save();
+            saveHeldProperties();
+            renderHeldProperties();
+            if (editor.isConnected) editor.focus();
+            else $('add-property').focus();
+        };
+        row.append(text, resume);
+        items.push(row);
+    }
+    $('held-properties').replaceChildren(...items);
+}
+
+$('show-held').onchange = () => {
+    saveHeldProperties();
+    renderHeldProperties();
+};
+
 const propertySources = sourceRegistry({
     prefix: 'property',
     storageKey: 'unitgenerater.property-sources.v1',
     placeholder: 'public class User { public string Name { get; init; } }',
     emptyName: 'プロパティクラスを貼り付け',
-    onEdit: syncMissingPropertyClasses
+    onEdit: syncMissingPropertyClasses,
+    onHold(name, draft) {
+        heldProperties.set(name, draft);
+        saveHeldProperties();
+        renderHeldProperties();
+    }
 });
 syncMissingPropertyClasses();
+renderHeldProperties();
 $('result-mode').onchange = () => {
     const mode = $('result-mode').value;
     const showAnalysis = mode === 'analysis';
