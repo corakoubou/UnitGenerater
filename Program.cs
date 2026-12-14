@@ -20,11 +20,11 @@ sealed record GenerationRequest(
     string Source, string[] Dependencies, string[] PropertyClasses, int[] Selected, GenerationOptions Options);
 sealed record GenerationOptions(
     bool ReturnValue, bool CallCount, bool Json, bool MemberData, bool RecordData,
-    bool Required, bool Direct, bool Multiline, bool RecordList, bool Track, bool Branches);
+    bool Required, bool Direct, bool Multiline, bool RecordList, bool Track);
 sealed record Argument(string Type, string Name, string? Default = null, string[]? UsedProperties = null, bool MockReturn = false);
 sealed record Dependency(Argument Argument, HashSet<string> Receivers);
 sealed record Signature(string Type, string Name, Argument[] Args);
-sealed record Call(Dependency Dependency, Signature Signature, string[]? UsedProperties, string[] Traces, int[] Sites);
+sealed record Call(Dependency Dependency, Signature Signature, string[]? UsedProperties, string[] Traces);
 sealed record Property(string Type, string Name, bool Writable, bool Required, string? Initializer);
 sealed record DataType(Property[] Properties, bool CanCreate, string? EnumMember = null);
 sealed record DbSet(string Type, string Name);
@@ -214,11 +214,10 @@ sealed class Generator
                 {
                     UsedProperties = previous.UsedProperties is not null && properties is not null
                         ? previous.UsedProperties.Concat(properties).Distinct().ToArray() : null,
-                    Traces = previous.Traces.Concat(trace is null ? [] : [trace]).ToArray(),
-                    Sites = [.. previous.Sites, invocation.SpanStart]
+                    Traces = previous.Traces.Concat(trace is null ? [] : [trace]).ToArray()
                 };
             else
-                calls[key] = new(dependency, signature, properties, trace is null ? [] : [trace], [invocation.SpanStart]);
+                calls[key] = new(dependency, signature, properties, trace is null ? [] : [trace]);
         }
         return calls.Values.ToArray();
     }
@@ -353,13 +352,11 @@ sealed class Generator
             if (Options.CallCount && calls.Length > 0) kinds.Add("CallCount");
             if (kinds.Count == 0 && contexts.Length > 0 && Unwrap(signature.Type) is null && (Options.ReturnValue || Options.CallCount))
                 kinds.Add("Execution");
-            if (kinds.Count == 0 && Options.Branches && method.DescendantNodes().Any(node => node is IfStatementSyntax or ConditionalExpressionSyntax) &&
-                Unwrap(signature.Type) is null && (Options.ReturnValue || Options.CallCount)) kinds.Add("Execution");
             foreach (var kind in kinds)
             {
                 foreach (var context in contexts) factories[context.Factory] = context.Dependency.Argument.Type;
                 tests.Add(GenerateTest(signature, method.Modifiers.Any(SyntaxKind.StaticKeyword), kind,
-                    kind == "Execution" ? [] : calls, contexts, PlanBranches(method, kind, calls)));
+                    kind == "Execution" ? [] : calls, contexts));
             }
         }
 
@@ -377,7 +374,7 @@ sealed class Generator
 
     private static string FinalizeCode(string code) => code.Length == 0 ? "" : code.TrimEnd() + "\n";
 
-    private TestParts GenerateTest(Signature method, bool isStatic, string kind, Call[] calls, Database[] contexts, BranchPlan branches)
+    private TestParts GenerateTest(Signature method, bool isStatic, string kind, Call[] calls, Database[] contexts)
     {
         var isReturn = kind == "ReturnValue";
         var label = isReturn ? "戻り値テスト" : kind == "CallCount" ? "呼び出し回数テスト" : "実行テスト";
@@ -423,11 +420,10 @@ sealed class Generator
         }).ToArray();
         if (isReturn) args.Add(new(Unwrap(method.Type)!, "expected"));
 
-        var memberData = branches.Cases.Length > 0 || branches.Uncovered.Length > 0 || Options.RecordData || Options.MemberData || args.Skip(1).Any(arg =>
+        var memberData = Options.RecordData || Options.MemberData || args.Skip(1).Any(arg =>
             arg.Type is not ("string" or "bool" or "int" or "long" or "short" or "byte" or "double" or "float"));
         var recordName = name + "_DataRecord";
-        var data = BuildData(args, name, recordName, display, memberData, branches, kind, inputs,
-            setups.Select(setup => (setup.Count, setup.Expected)).ToArray());
+        var data = BuildData(args, name, recordName, display, memberData);
         var theory = $"    [Theory(DisplayName = {Quote(display)})]\n";
         var attribute = memberData ? $"    [MemberData(nameof({name}Data))]\n" :
             "    [InlineData(" + string.Join(", ", args.Select((arg, index) =>
@@ -508,419 +504,20 @@ sealed class Generator
             theory + (memberData ? attribute : "") + methodBody, data + theory + attribute + methodBody);
     }
 
-    private sealed record CallExpectation(int Count, string[]? Arguments);
-    private sealed record BranchCase(string Label, Dictionary<int, string> Inputs, string? Expected,
-        bool Throws, CallExpectation[]? Calls = null);
-    private sealed record BranchPlan(BranchCase[] Cases, string[] Uncovered)
-    {
-        public static readonly BranchPlan Empty = new([], []);
-    }
-    private readonly record struct Evaluated(bool Known, object? Value);
-    private readonly record struct Flow(bool Stops, Evaluated Return, bool Throws = false, int? ReturnSite = null);
-    private sealed record Candidate(object? Value, string Code);
-
-    private sealed class Probe
-    {
-        public Dictionary<ISymbol, Evaluated> Values { get; } = new(SymbolEqualityComparer.Default);
-        public List<(int Position, bool Taken)> Decisions { get; } = [];
-        public Dictionary<int, Evaluated[]> Calls { get; } = new();
-        public Dictionary<int, (int Position, bool Taken)[]> CallDecisions { get; } = new();
-        public bool CallsKnown { get; set; } = true;
-    }
-
-    private BranchPlan PlanBranches(MethodDeclarationSyntax method, string kind, Call[] calls)
-    {
-        if (!Options.Branches) return BranchPlan.Empty;
-        SyntaxNode? body = method.Body ?? (SyntaxNode?)method.ExpressionBody?.Expression;
-        if (body is null) return BranchPlan.Empty;
-        var nodes = body.DescendantNodesAndSelf(node => node is not (LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)).ToArray();
-        var conditions = nodes.Select(node => node switch
-        {
-            IfStatementSyntax branch => branch.Condition,
-            ConditionalExpressionSyntax conditional => conditional.Condition,
-            _ => null
-        }).OfType<ExpressionSyntax>().ToArray();
-        if (conditions.Length == 0) return BranchPlan.Empty;
-
-        int Line(SyntaxNode node) => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-        var conditionNames = nodes.Where(node => node is IfStatementSyntax or ConditionalExpressionSyntax)
-            .ToDictionary(node => node.SpanStart, node => $"{(node is IfStatementSyntax ? "if" : "?:")} L{Line(node)}");
-        var targetNames = new Dictionary<int, string>();
-        if (kind == "ReturnValue")
-        {
-            foreach (var returned in nodes.OfType<ReturnStatementSyntax>()) targetNames[returned.SpanStart] = $"return L{Line(returned)}";
-            if (body is ExpressionSyntax) targetNames[body.SpanStart] = $"return L{Line(body)}";
-        }
-        else if (kind == "CallCount")
-        {
-            var lines = nodes.OfType<InvocationExpressionSyntax>().ToDictionary(node => node.SpanStart, Line);
-            foreach (var call in calls)
-                foreach (var site in call.Sites)
-                    if (lines.TryGetValue(site, out var line)) targetNames[site] = $"{call.Signature.Name}() L{line}";
-        }
-
-        var parameters = method.ParameterList.Parameters
-            .Select(parameter => (Parameter: parameter, Symbol: model.GetDeclaredSymbol(parameter) as IParameterSymbol)).ToArray();
-        var used = conditions.SelectMany(condition => condition.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-            .Select(identifier => model.GetSymbolInfo(identifier).Symbol).Where(symbol => symbol is not null)
-            .ToHashSet(SymbolEqualityComparer.Default);
-        foreach (var local in nodes.OfType<VariableDeclaratorSyntax>())
-            if (local.Initializer is { } initializer)
-                foreach (var identifier in initializer.Value.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-                    if (model.GetSymbolInfo(identifier).Symbol is IParameterSymbol parameter) used.Add(parameter);
-
-        var constants = conditions.SelectMany(condition => condition.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
-            .Select(expression => model.GetConstantValue(expression)).Where(value => value.HasValue)
-            .Select(value => value.Value).Distinct().ToArray();
-        var domains = parameters.Select(parameter => parameter.Symbol is { } symbol && used.Contains(symbol)
-            ? Candidates(parameter.Parameter.Type?.ToString() ?? "", constants) : []).ToArray();
-        var coveredSites = new HashSet<int>();
-        var coveredDecisions = new HashSet<(int Position, bool Taken)>();
-        var coveredPaths = new HashSet<(int Site, int Position, bool Taken)>();
-        var cases = new List<BranchCase>();
-        var combination = new Candidate?[parameters.Length];
-        var remaining = 2048;
-        var expectedType = Unwrap(method.ReturnType.ToString());
-
-        void Explore(int index)
-        {
-            if (remaining == 0) return;
-            if (index < combination.Length)
-            {
-                if (domains[index].Length == 0) Explore(index + 1);
-                else foreach (var candidate in domains[index])
-                {
-                    combination[index] = candidate;
-                    Explore(index + 1);
-                    if (remaining == 0) break;
-                }
-                return;
-            }
-
-            remaining--;
-            var probe = new Probe();
-            var inputs = new Dictionary<int, string>();
-            for (var parameterIndex = 0; parameterIndex < combination.Length; parameterIndex++)
-                if (combination[parameterIndex] is { } candidate && parameters[parameterIndex].Symbol is { } symbol)
-                {
-                    probe.Values[symbol] = new(true, candidate.Value);
-                    inputs[parameterIndex] = candidate.Code;
-                }
-
-            var flow = body is StatementSyntax statement ? FollowBranch(statement, probe) :
-                new Flow(true, Evaluate((ExpressionSyntax)body, probe), ReturnSite: body.SpanStart);
-            var complete = !flow.Stops || flow.ReturnSite is not null || flow.Throws;
-            var sites = kind switch
-            {
-                "ReturnValue" when flow.ReturnSite is { } site => new[] { site },
-                "CallCount" => probe.Calls.Keys.Where(targetNames.ContainsKey).ToArray(),
-                _ => []
-            };
-            if (kind == "ReturnValue" && sites.Length == 0) return;
-            // A completed path with no call is useful as a zero-call case.
-            if (kind == "CallCount" && sites.Length == 0 && (!complete || !probe.CallsKnown || flow.Throws || probe.Decisions.Count == 0)) return;
-            if (kind == "Execution" && (!complete || probe.Decisions.Count == 0)) return;
-
-            var targets = sites.Length == 0 ? new[] { -1 } : sites;
-            var newSites = sites.Where(coveredSites.Add).ToArray();
-            var pathDecisions = new List<(int Position, bool Taken)>();
-            var newDecision = false;
-            foreach (var site in targets)
-            {
-                IEnumerable<(int Position, bool Taken)> decisions = kind == "CallCount" && site >= 0
-                    ? probe.CallDecisions[site] : probe.Decisions;
-                foreach (var decision in decisions)
-                {
-                    pathDecisions.Add(decision);
-                    coveredDecisions.Add(decision);
-                    newDecision |= coveredPaths.Add((site, decision.Position, decision.Taken));
-                }
-            }
-            if (newSites.Length == 0 && !newDecision) return;
-            var targetLabel = sites.Length != 0 ? string.Join(", ", sites.Select(site => targetNames[site])) :
-                kind == "CallCount" ? "呼び出しなし" : "実行";
-            var path = string.Join(" / ", pathDecisions.Distinct().Select(side =>
-                $"{conditionNames[side.Position]}: {(side.Taken ? "true" : "false")}"));
-            var expected = flow.Return.Known && expectedType is not null ? Literal(flow.Return.Value, expectedType) : null;
-            cases.Add(new(path.Length == 0 ? targetLabel : $"{targetLabel} ← {path}", inputs, expected, flow.Throws,
-                kind == "CallCount" && complete && probe.CallsKnown && !flow.Throws ? ExpectedCalls(calls, probe) : null));
-        }
-
-        Explore(0);
-        var uncovered = targetNames.Where(pair => !coveredSites.Contains(pair.Key)).Select(pair => pair.Value)
-            .Concat(conditionNames.SelectMany(pair => new[] { true, false }
-                .Where(taken => !coveredDecisions.Contains((pair.Key, taken)))
-                .Select(taken => $"{pair.Value} {(taken ? "true" : "false")}"))).ToArray();
-        return new(cases.ToArray(), uncovered);
-    }
-
-    private static CallExpectation[] ExpectedCalls(Call[] calls, Probe probe) => calls.Select(call =>
-    {
-        var invocations = call.Sites.Where(probe.Calls.ContainsKey).Select(site => probe.Calls[site]).ToArray();
-        if (invocations.Length == 0) return new CallExpectation(0, []);
-        var first = invocations[0];
-        if (first.Length != call.Signature.Args.Length || first.Any(argument => !argument.Known)
-            || invocations.Any(invocation => !invocation.SequenceEqual(first))) return new CallExpectation(invocations.Length, null);
-        var literals = first.Select((argument, index) => Literal(argument.Value, call.Signature.Args[index].Type)).ToArray();
-        return new CallExpectation(invocations.Length, literals.All(literal => literal is not null)
-            ? literals.Select(literal => literal!).ToArray() : null);
-    }).ToArray();
-
-    private static Candidate[] Candidates(string type, object?[] constants)
-    {
-        var plain = type.TrimEnd('?');
-        var values = new List<object?>();
-        if (type.EndsWith('?') || plain == "string") values.Add(null);
-        if (plain == "bool") values.AddRange([false, true]);
-        else if (plain == "string")
-        {
-            values.Add("");
-            values.AddRange(constants.OfType<string>());
-            var other = "sample";
-            while (values.Contains(other)) other += "_";
-            values.Add(other);
-        }
-        else if (IntegerBounds(plain) is { } bounds)
-        {
-            values.AddRange(new decimal[] { 0, 1, -1 }.Where(number => number >= bounds.Min && number <= bounds.Max).Cast<object>());
-            foreach (var constant in constants)
-                if (Number(constant) is { } number)
-                    foreach (var offset in new[] { 0m, -1m, 1m })
-                        if (number + offset >= bounds.Min && number + offset <= bounds.Max)
-                            values.Add(number + offset);
-        }
-
-        return values.Distinct().Select(value => (Value: value, Code: Literal(value, type)))
-            .Where(candidate => candidate.Code is not null).Select(candidate => new Candidate(candidate.Value, candidate.Code!)).ToArray();
-    }
-
-    private static (decimal Min, decimal Max)? IntegerBounds(string type) => type switch
-    {
-        "byte" => (byte.MinValue, byte.MaxValue), "sbyte" => (sbyte.MinValue, sbyte.MaxValue),
-        "short" => (short.MinValue, short.MaxValue), "ushort" => (ushort.MinValue, ushort.MaxValue),
-        "int" => (int.MinValue, int.MaxValue), "uint" => (uint.MinValue, uint.MaxValue),
-        "long" => (long.MinValue, long.MaxValue), "ulong" => (ulong.MinValue, ulong.MaxValue), _ => null
-    };
-
-    private static decimal? Number(object? value) => value is byte or sbyte or short or ushort or int or uint or long or ulong or decimal
-        ? Convert.ToDecimal(value, System.Globalization.CultureInfo.InvariantCulture) : null;
-
-    private static string? Literal(object? value, string type)
-    {
-        if (value is null) return type.EndsWith('?') || type is "string" or "object" ? "null" : null;
-        var plain = type.TrimEnd('?');
-        if (value is bool boolean && plain == "bool") return boolean ? "true" : "false";
-        if (value is string text && plain == "string") return Quote(text);
-        if (Number(value) is not { } number || IntegerBounds(plain) is not { } bounds ||
-            number < bounds.Min || number > bounds.Max || decimal.Truncate(number) != number) return null;
-        var digits = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return plain switch
-        {
-            "int" => digits, "uint" => digits + "U", "long" => digits + "L", "ulong" => digits + "UL",
-            _ => "(" + plain + ")(" + digits + ")"
-        };
-    }
-
-    private Flow FollowBranch(StatementSyntax statement, Probe probe)
-    {
-        switch (statement)
-        {
-            case BlockSyntax block:
-                foreach (var child in block.Statements)
-                {
-                    var flow = FollowBranch(child, probe);
-                    if (flow.Stops) return flow;
-                }
-                return default;
-            case IfStatementSyntax branch:
-                if (Evaluate(branch.Condition, probe).Value is not bool taken) return new(true, default);
-                probe.Decisions.Add((branch.SpanStart, taken));
-                var selected = taken ? branch.Statement : branch.Else?.Statement;
-                return selected is null ? default : FollowBranch(selected, probe);
-            case ReturnStatementSyntax returned:
-                return new(true, returned.Expression is { } expression ? Evaluate(expression, probe) : default,
-                    ReturnSite: returned.SpanStart);
-            case ThrowStatementSyntax:
-                return new(true, default, true);
-            case LocalDeclarationStatementSyntax declaration:
-                foreach (var local in declaration.Declaration.Variables)
-                {
-                    if (local.Initializer is { } initializer && CanChangeInput(initializer.Value)) return new(true, default);
-                    if (model.GetDeclaredSymbol(local) is { } symbol)
-                        probe.Values[symbol] = local.Initializer is { } value ? Evaluate(value.Value, probe) : default;
-                }
-                return default;
-            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax assignment }
-                when assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && assignment.Left is IdentifierNameSyntax
-                    && model.GetSymbolInfo(assignment.Left).Symbol is ILocalSymbol or IParameterSymbol
-                    && !CanChangeInput(assignment.Right):
-                probe.Values[model.GetSymbolInfo(assignment.Left).Symbol!] = Evaluate(assignment.Right, probe);
-                return default;
-            case ExpressionStatementSyntax expressionStatement when !CanChangeInput(expressionStatement.Expression):
-                Evaluate(expressionStatement.Expression, probe);
-                return default;
-            case LocalFunctionStatementSyntax:
-            case EmptyStatementSyntax:
-                return default;
-            default:
-                return new(true, default);
-        }
-    }
-
-    private static bool CanChangeInput(ExpressionSyntax expression) => expression.DescendantNodesAndSelf().Any(node =>
-        node is AssignmentExpressionSyntax or RefExpressionSyntax ||
-        node is ArgumentSyntax { RefKindKeyword.RawKind: not 0 } ||
-        node.IsKind(SyntaxKind.PreIncrementExpression) || node.IsKind(SyntaxKind.PostIncrementExpression) ||
-        node.IsKind(SyntaxKind.PreDecrementExpression) || node.IsKind(SyntaxKind.PostDecrementExpression));
-
-    private Evaluated Evaluate(ExpressionSyntax expression, Probe probe)
-    {
-        if (expression is ConditionalExpressionSyntax conditional)
-        {
-            if (Evaluate(conditional.Condition, probe).Value is not bool taken)
-            {
-                MarkUncertainCalls(conditional.WhenTrue, probe);
-                MarkUncertainCalls(conditional.WhenFalse, probe);
-                return default;
-            }
-            probe.Decisions.Add((conditional.SpanStart, taken));
-            return Evaluate(taken ? conditional.WhenTrue : conditional.WhenFalse, probe);
-        }
-        if (expression is AwaitExpressionSyntax awaited) return Evaluate(awaited.Expression, probe);
-        if (expression is InvocationExpressionSyntax invocation)
-        {
-            if (invocation.Expression is MemberAccessExpressionSyntax access) Evaluate(access.Expression, probe);
-            probe.Calls[invocation.SpanStart] = invocation.ArgumentList.Arguments
-                .Select(argument => Evaluate(argument.Expression, probe)).ToArray();
-            probe.CallDecisions[invocation.SpanStart] = [.. probe.Decisions];
-            return default;
-        }
-        if (expression is ConditionalAccessExpressionSyntax conditionalAccess)
-        {
-            var receiver = Evaluate(conditionalAccess.Expression, probe);
-            if (receiver.Known && receiver.Value is null) return new(true, null);
-            MarkUncertainCalls(conditionalAccess.WhenNotNull, probe);
-            return default;
-        }
-        var constant = model.GetConstantValue(expression);
-        if (constant.HasValue) return new(true, constant.Value);
-        if (expression is ParenthesizedExpressionSyntax parentheses) return Evaluate(parentheses.Expression, probe);
-        if (expression is IdentifierNameSyntax && model.GetSymbolInfo(expression).Symbol is { } symbol)
-            return probe.Values.GetValueOrDefault(symbol);
-        if (expression is PrefixUnaryExpressionSyntax prefix && prefix.IsKind(SyntaxKind.LogicalNotExpression))
-            return Evaluate(prefix.Operand, probe).Value is bool negated ? new(true, !negated) : default;
-        if (expression is IsPatternExpressionSyntax pattern)
-        {
-            var input = Evaluate(pattern.Expression, probe);
-            if (!input.Known) return default;
-            return pattern.Pattern switch
-            {
-                ConstantPatternSyntax { Expression.RawKind: (int)SyntaxKind.NullLiteralExpression } => new(true, input.Value is null),
-                UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression.RawKind: (int)SyntaxKind.NullLiteralExpression } } => new(true, input.Value is not null),
-                _ => default
-            };
-        }
-        if (expression is not BinaryExpressionSyntax binary)
-        {
-            MarkUncertainCalls(expression, probe);
-            return default;
-        }
-        var left = Evaluate(binary.Left, probe);
-        if (!left.Known && binary.Kind() is SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression or SyntaxKind.CoalesceExpression)
-        {
-            MarkUncertainCalls(binary.Right, probe);
-            return default;
-        }
-        if (binary.IsKind(SyntaxKind.LogicalAndExpression) && left.Value is false) return new(true, false);
-        if (binary.IsKind(SyntaxKind.LogicalOrExpression) && left.Value is true) return new(true, true);
-        if (binary.IsKind(SyntaxKind.CoalesceExpression) && left.Value is not null) return left;
-        var right = Evaluate(binary.Right, probe);
-        if (binary.IsKind(SyntaxKind.CoalesceExpression)) return right;
-        if (!left.Known || !right.Known) return default;
-        if (left.Value is bool a && right.Value is bool b)
-        {
-            if (binary.IsKind(SyntaxKind.LogicalAndExpression)) return new(true, a && b);
-            if (binary.IsKind(SyntaxKind.LogicalOrExpression)) return new(true, a || b);
-        }
-        var leftNumber = Number(left.Value);
-        var rightNumber = Number(right.Value);
-        var equal = leftNumber.HasValue && rightNumber.HasValue ? leftNumber == rightNumber : Equals(left.Value, right.Value);
-        return binary.Kind() switch
-        {
-            SyntaxKind.EqualsExpression => new(true, equal), SyntaxKind.NotEqualsExpression => new(true, !equal),
-            SyntaxKind.LessThanExpression => new(true, leftNumber < rightNumber),
-            SyntaxKind.LessThanOrEqualExpression => new(true, leftNumber <= rightNumber),
-            SyntaxKind.GreaterThanExpression => new(true, leftNumber > rightNumber),
-            SyntaxKind.GreaterThanOrEqualExpression => new(true, leftNumber >= rightNumber),
-            _ => default,
-        };
-    }
-
-    private static void MarkUncertainCalls(ExpressionSyntax expression, Probe probe)
-    {
-        if (expression.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any()) probe.CallsKnown = false;
-    }
-
-    private string BuildData(List<Argument> args, string name, string recordName, string display, bool memberData,
-        BranchPlan branches, string kind, Argument[] inputs, (string? Count, Argument[] Expected)[] setups)
+    private string BuildData(List<Argument> args, string name, string recordName, string display, bool memberData)
     {
         if (!memberData) return "";
-        var patterns = branches.Cases.Length == 0
-            ? new[] { new BranchCase("", new(), null, false) } : branches.Cases;
-        var output = new StringBuilder();
-        if (branches.Uncovered.Length > 0)
-            output.Append("    // TODO: 到達する入力を自動作成できなかった箇所: ")
-                .Append(string.Join(", ", branches.Uncovered)).Append('\n');
-
-        string CaseName(BranchCase pattern) => Quote(pattern.Label.Length == 0 ? display : display + " / " + pattern.Label);
-        Dictionary<string, string> Overrides(BranchCase pattern)
-        {
-            var values = pattern.Inputs.ToDictionary(pair => inputs[pair.Key].Name, pair => pair.Value);
-            values["testCase"] = CaseName(pattern);
-            if (kind == "ReturnValue" && pattern.Expected is not null) values["expected"] = pattern.Expected;
-            if (pattern.Calls is { } calls)
-                for (var index = 0; index < setups.Length; index++)
-                {
-                    var (count, expected) = setups[index];
-                    if (count is null) continue;
-                    values[count] = calls[index].Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    if (calls[index].Arguments is { Length: > 0 } arguments)
-                        for (var argument = 0; argument < expected.Length; argument++)
-                            values[expected[argument].Name] = arguments[argument];
-                }
-            return values;
-        }
-
-        void AddReviewNote(BranchCase pattern, int indent)
-        {
-            if (pattern.Label.Length == 0) return;
-            var notes = new List<string>();
-            if (pattern.Throws) notes.Add("例外経路。テストの例外検証を追加");
-            else if (kind == "ReturnValue" && pattern.Expected is null) notes.Add("戻り値の期待値を設定");
-            if (kind == "CallCount" && pattern.Calls is null) notes.Add("モックの期待回数と引数を設定");
-            else if (kind == "CallCount" && pattern.Calls?.Any(call => call.Arguments is null) == true)
-                notes.Add("モックに渡す期待引数を確認");
-            if (args.Any(arg => arg.MockReturn)) notes.Add("モックの戻り値を確認");
-            if (notes.Count > 0) output.Append(Indent(indent)).Append("// TODO: ").AppendJoin("。", notes).Append('\n');
-        }
-
         if (!Options.RecordData)
         {
-            output.Append($"    public static IEnumerable<object[]> {name}Data =>\n        new List<object[]>\n        {{\n");
-            foreach (var pattern in patterns)
-            {
-                AddReviewNote(pattern, 12);
-                var overrides = Overrides(pattern);
-                var values = args.Select(arg => overrides.GetValueOrDefault(arg.Name) ?? DataValue(arg, 12, false));
-                output.Append("            new object[] { ").AppendJoin(", ", values).Append(" },\n");
-            }
-            return output.Append("        };\n\n").ToString();
+            var values = new[] { Quote(display) }.Concat(args.Skip(1).Select(arg => DataValue(arg, 12, false)));
+            return $"    public static IEnumerable<object[]> {name}Data =>\n        new List<object[]>\n        {{\n"
+                + "            new object[] { " + string.Join(", ", values) + " } // TODO: テストデータ設定\n        };\n\n";
         }
 
         var required = Options.Required ? "required " : "";
         var accessors = Options.Multiline ? "\n        {\n            get;\n            init;\n        }" : " { get; init; }";
         string InitialValue(Argument arg, int indent) => arg.Name == "testCase" ? "string.Empty" : DataValue(arg, indent, true);
-        output.Append($"    public record {recordName}\n    {{\n");
+        var output = new StringBuilder($"    public record {recordName}\n    {{\n");
         foreach (var arg in args)
         {
             output.Append($"        public {required}{arg.Type} {arg.Name}{accessors}");
@@ -931,22 +528,12 @@ sealed class Generator
 
         if (Options.RecordList)
         {
-            output.Append($"    public static IEnumerable<object[]> {name}Data =>\n        new List<object[]>\n        {{\n");
-            foreach (var pattern in patterns)
-            {
-                AddReviewNote(pattern, 12);
-                var overrides = Overrides(pattern);
-                output.Append($"            new object[]\n            {{\n                new {recordName}\n                {{\n");
-                foreach (var arg in args)
-                {
-                    if (overrides.TryGetValue(arg.Name, out var value))
-                        output.Append($"                    {arg.Name} = {value},\n");
-                    else if (Options.Required)
-                        output.Append($"                    {arg.Name} = {InitialValue(arg, 20)},\n");
-                }
-                output.Append("                },\n            },\n");
-            }
-            return output.Append("        };\n\n").ToString();
+            output.Append($"    public static IEnumerable<object[]> {name}Data =>\n        new List<object[]>\n        {{\n")
+                .Append($"            new object[]\n            {{\n                new {recordName}\n                {{\n")
+                .Append($"                    testCase = {Quote(display)},\n");
+            if (Options.Required)
+                foreach (var arg in args.Skip(1)) output.Append($"                    {arg.Name} = {InitialValue(arg, 20)},\n");
+            return output.Append("                },\n            },\n        };\n\n").ToString();
         }
 
         output.Append($"    public static IEnumerable<object[]> {name}Data()\n    {{\n        var baseline = new {recordName}");
@@ -957,18 +544,10 @@ sealed class Generator
             output.Append("        };\n\n");
         }
         else output.Append("();\n\n");
-        output.Append("        var cases = new List<object[]>();\n");
-        for (var index = 0; index < patterns.Length; index++)
-        {
-            var pattern = patterns[index];
-            AddReviewNote(pattern, 8);
-            var caseVariable = patterns.Length == 1 ? "firstCase" : $"case{index + 1}";
-            output.Append($"        var {caseVariable} = baseline with\n        {{\n");
-            foreach (var (property, value) in Overrides(pattern))
-                output.Append($"            {property} = {value},\n");
-            output.Append($"        }};\n        cases.Add(new object[] {{ {caseVariable} }});\n\n");
-        }
-        return output.Append("        // var additionalCase = baseline with { testCase = \"追加ケース\" };\n")
+        return output.Append("        var cases = new List<object[]>();\n")
+            .Append($"        var firstCase = baseline with\n        {{\n            testCase = {Quote(display)},\n        }};\n")
+            .Append("        cases.Add(new object[] { firstCase });\n\n")
+            .Append("        // var additionalCase = baseline with { testCase = \"追加ケース\" };\n")
             .Append("        // cases.Add(new object[] { additionalCase });\n\n        return cases;\n    }\n\n").ToString();
     }
 }
