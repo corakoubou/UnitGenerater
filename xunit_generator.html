@@ -57,7 +57,7 @@
 const $=id=>document.getElementById(id);let cls='',ctor=[],methods=[],interfaces;
 let scannedSource;
 function split(s){let a=[],d=0,b='';for(const c of s){if('<([{'.includes(c))d++;if('>)]}'.includes(c))d--;if(c===','&&d===0){a.push(b.trim());b=''}else b+=c}if(b.trim())a.push(b.trim());return a}
-function params(s){return split(s).map(p=>{let q=p.split('=')[0].trim().match(/^(.*?)\s+(@?\w+)$/);return q?{type:q[1].replace(/^(params|in|out|ref)\s+/,''),name:q[2]}:null}).filter(Boolean)}
+function params(s){return split(s).map(p=>{let q=p.split('=')[0].trim().match(/^([\s\S]*?)\s+(@?\w+)$/);return q?{type:q[1].replace(/^(params|in|out|ref)\s+/,''),name:q[2]}:null}).filter(Boolean)}
 function clean(source) {
     // Preserve offsets and line breaks so analysis can display the original source.
     return source.replace(/^[^\S\r\n]*#[^\S\r\n]*(?:region|endregion)\b[^\r\n]*|\/\*[\s\S]*?\*\/|\/\/[^\n]*|@?"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])+'/gm, match => {
@@ -292,11 +292,16 @@ function scan() {
     }
 
 
-    for (const method of source.matchAll(/\bpublic\s+((?:(?:static|async|virtual|override|sealed|new)\s+)*)([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(\{|=>)/g)) {
+    for (const method of source.matchAll(/\bpublic\s+((?:(?:static|async|virtual|override|sealed|new)\s+)*)([\w.:<>,?\[\]\s]+?)\s+(\w+)\s*\(/g)) {
         if (method[3] === cls) continue;
-        const start = method.index + method[0].length - 1;
-        const implementation = method[5] === '{' ? body(source, start) : source.slice(start + 1, source.indexOf(';', start));
-        methods.push({type: method[2].trim(), name: method[3], args: params(method[4]), static: method[1].includes('static'), body: implementation});
+        const open = method.index + method[0].length - 1;
+        const close = matchingDelimiter(source, open);
+        if (close < 0) continue;
+        const marker = source.slice(close + 1).match(/^\s*(\{|=>)/);
+        if (!marker) continue;
+        const start = close + marker[0].length;
+        const implementation = marker[1] === '{' ? body(source, start) : source.slice(start + 1, source.indexOf(';', start));
+        methods.push({type: method[2].trim(), name: method[3], args: params(source.slice(open + 1, close)), static: method[1].includes('static'), body: implementation});
     }
 
     const box = $('methods');
@@ -348,8 +353,12 @@ function dependencyCalls(method) {
             const name = invocation[2];
             const candidates = (interfaces[dependency.type.split('.').at(-1)] || [])
                 .filter(signature => signature.name === name && signature.args.length === argumentsList.length);
-            const signature = candidates.length === 1 ? candidates[0] : null;
-            const args = signature ? signature.args : argumentTypes(method, invocation.index, argumentsList);
+            const inferred = candidates.length === 1 ? [] : argumentTypes(method, invocation.index, argumentsList);
+            const matching = candidates.length > 1 ? candidates.filter(candidate => inferred.every((argument, index) =>
+                argument.type === 'undefined' || normalizeArgumentType(argument.type) === normalizeArgumentType(candidate.args[index].type)
+            )) : candidates;
+            const signature = matching.length === 1 ? matching[0] : null;
+            const args = signature ? signature.args : inferred;
             const key = JSON.stringify([name, ...args.map(argument => argument.type)]);
             if (seen.has(key)) continue;
             seen.add(key);
@@ -360,21 +369,31 @@ function dependencyCalls(method) {
     return calls;
 }
 
+function normalizeArgumentType(type) {
+    return type.replace(/\s+/g, '').replace(/\b(?:global::)?System\.Threading\.Tasks\.(?=(?:Value)?Task\b)/g, '');
+}
+
 function taskName(type) {
-    return type.replace(/^(?:global::)?System\.Threading\.Tasks\./, '');
+    return type.trim().replace(/^(?:global::)?System\.Threading\.Tasks\./, '');
+}
+
+function taskType(type) {
+    return taskName(type).match(/^(Task|ValueTask)(?:\s*<([\s\S]+)>)?$/);
 }
 
 function unwrap(type) {
-    const normalized = taskName(type);
-    const generic = normalized.match(/^(?:Task|ValueTask)\s*<(.+)>$/);
-    return generic ? generic[1].trim() : /^(void|Task|ValueTask)$/.test(normalized) ? null : type;
+    const task = taskType(type);
+    return task ? task[2]?.trim() ?? null : type === 'void' ? null : type;
 }
 
 function asyncType(type) {
-    return /^(Task|ValueTask)(?:\s*<|$)/.test(taskName(type));
+    return Boolean(taskType(type));
 }
 
 function val(type) {
+    const task = taskType(type);
+    if (task?.[2]) return task[1] + '.FromResult<' + task[2].trim() + '>(' + val(task[2].trim()) + ')';
+    if (task) return task[1] + '.CompletedTask';
     if (type === 'string') return 'string.Empty';
     if (type === 'bool') return 'false';
     if (/^(int|long|short|byte|double|float|decimal)$/.test(type)) return '0';
@@ -589,8 +608,14 @@ function readDependencySignatures() {
         const declarations = clean(source);
         for (const declaration of typeDeclarations(declarations)) {
             const definition = body(declarations, declaration.index + declaration[0].length - 1);
-            interfaces[declaration[2]] = [...definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.<>,?\[\] ]+?)\s+(\w+)\s*\(([^()]*)\)\s*(?=;|\{|=>)/g)]
-                .map(signature => ({type: signature[1].trim(), name: signature[2], args: params(signature[3])}));
+            const signatures = [];
+            for (const signature of definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.:<>,?\[\]\s]+?)\s+(\w+)\s*\(/g)) {
+                const open = signature.index + signature[0].length - 1;
+                const close = matchingDelimiter(definition, open);
+                if (close < 0 || !/^\s*(?:;|\{|=>)/.test(definition.slice(close + 1))) continue;
+                signatures.push({type: signature[1].trim(), name: signature[2], args: params(definition.slice(open + 1, close))});
+            }
+            interfaces[declaration[2]] = signatures;
         }
     }
 }
