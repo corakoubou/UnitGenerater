@@ -59,6 +59,9 @@
 </div>
 <p class="muted">簡易構文解析版。期待値・テストケース・分岐ごとの呼び出し回数は TODO を確認して修正してください。複雑な構文、EF Core、static依存、オーバーロード等は手動調整が必要です。</p></div>
 <div id="analysis-panel" hidden>
+<label for="tracked-properties">追跡した変数とプロパティ</label>
+<p id="tracking-status" class="muted" role="status"></p>
+<textarea id="tracked-properties" aria-describedby="tracking-status" readonly spellcheck="false" wrap="off" hidden></textarea>
 <label for="constructor-source">抽出したコンストラクター</label>
 <p id="constructor-range" class="muted" role="status">未分析</p>
 <textarea id="constructor-source" aria-describedby="constructor-range" readonly spellcheck="false" wrap="off" hidden></textarea>
@@ -205,6 +208,7 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit, onH
         remove.onclick = () => {
             card.remove();
             if (!editors().length) add();
+            if (!card.dataset.missing) onEdit?.();
             save();
             addButton.focus();
         };
@@ -324,6 +328,7 @@ function scan() {
         $('status').textContent = 'クラスが見つかりません';
         $('methods').textContent = '未抽出';
         showConstructor(scannedSource, null, 'テスト対象クラスが見つかりません');
+        refreshTrackingAnalysis();
         return;
     }
     cls = match[1];
@@ -374,6 +379,7 @@ function scan() {
         box.append(label);
     });
     $('status').textContent = cls + ' / ' + methods.length + ' メソッド / ' + ctor.length + ' コンストラクタ引数';
+    refreshTrackingAnalysis();
 }
 
 function argumentTypes(method, invocationStart, argumentsList) {
@@ -408,7 +414,7 @@ function localAssignment(source, end) {
     return hasType || alreadyLocal ? {name: assignment[1], awaited: Boolean(assignment[2])} : null;
 }
 
-function usedReturnProperties(method, start, end, type) {
+function traceReturnProperties(method, start, end, type) {
     const source = method.body;
     const target = localAssignment(source, start);
     if (!target || (asyncType(type) && !target.awaited)) return null;
@@ -416,6 +422,7 @@ function usedReturnProperties(method, start, end, type) {
     if (!terminator) return null;
 
     const aliases = new Map([[target.name, []]]);
+    const result = paths => ({variable: target.name, aliases: [...aliases.keys()].slice(1), paths});
     const paths = [];
     const aliasedPaths = [];
     const tokens = /@?[A-Za-z_]\w*/g;
@@ -435,7 +442,7 @@ function usedReturnProperties(method, start, end, type) {
         if (/^\s*;/.test(remaining)) {
             const alias = localAssignment(source, token.index);
             if (alias && !alias.awaited) {
-                if (aliases.has(alias.name)) return null;
+                if (aliases.has(alias.name)) return result(null);
                 aliases.set(alias.name, path);
                 if (path.length > originalLength) aliasedPaths.push(path);
                 continue;
@@ -445,15 +452,15 @@ function usedReturnProperties(method, start, end, type) {
             paths.push(path);
         } else if (!/^\s*(?:(?:==|!=)\s*null\b|is\s+(?:not\s+)?null\b)/.test(remaining)) {
             // Passing, returning, overwriting or invoking a method on the whole value can use any property.
-            return null;
+            return result(null);
         }
     }
     // Preserve a property assigned to an alias even if the alias is never used.
     // If the alias is used, its more specific property paths determine the initializer.
     const observedPaths = [...paths, ...aliasedPaths];
-    return paths.concat(aliasedPaths.filter(alias => !observedPaths.some(path =>
+    return result(paths.concat(aliasedPaths.filter(alias => !observedPaths.some(path =>
         path.length > alias.length && alias.every((member, index) => member === path[index])
-    )));
+    ))));
 }
 
 function dependencyCalls(method, propertyClasses) {
@@ -479,19 +486,62 @@ function dependencyCalls(method, propertyClasses) {
             const key = JSON.stringify([name, ...args.map(argument => argument.type)]);
             const type = signature?.type ?? 'undefined';
             const resultType = unwrap(type);
-            const paths = resultType && propertyClasses.has(propertyClassName(resultType))
-                ? usedReturnProperties(method, invocation.index, end, type) : null;
+            const trace = resultType && propertyClasses.has(propertyClassName(resultType))
+                ? traceReturnProperties(method, invocation.index, end, type) : null;
+            const paths = trace?.paths ?? null;
             const previous = seen.get(key);
             if (previous) {
                 previous.paths = previous.paths && paths ? [...previous.paths, ...paths] : null;
+                if (trace) previous.traces.push(trace);
             } else {
-                const call = {dependency, name, type, args, paths};
+                const call = {dependency, name, type, args, paths, traces: trace ? [trace] : []};
                 seen.set(key, call);
                 calls.push(call);
             }
         }
     }
     return calls;
+}
+
+function showTrackingAnalysis(text, message) {
+    $('tracked-properties').value = text;
+    $('tracked-properties').hidden = !text;
+    $('tracking-status').textContent = message;
+}
+
+function refreshTrackingAnalysis() {
+    if ($('result-mode').value !== 'analysis') return;
+    if (scannedSource !== $('src').value) {
+        showTrackingAnalysis('', '入力が変更されました。「メソッドを抽出」で更新してください。');
+        return;
+    }
+
+    readDependencySignatures();
+    const propertyClasses = readPropertyClasses();
+    const contexts = repositoryContexts();
+    const groups = [];
+    for (const method of methods) {
+        if (method.static) continue;
+        const details = [];
+        for (const call of dependencyCalls(method, propertyClasses)) {
+            if (contexts.has(call.dependency) || !call.traces.length) continue;
+            const signature = call.dependency.name + '.' + call.name + '(' + call.args.map(argument => argument.type).join(', ') + ')';
+            details.push('  ' + signature + ' → ' + unwrap(call.type));
+            for (const trace of call.traces) {
+                const aliases = trace.aliases.length ? '（別名: ' + trace.aliases.join(', ') + '）' : '';
+                const paths = trace.paths?.map(path => path.join('.'));
+                details.push('    ' + trace.variable + aliases + ': ' + (paths
+                    ? [...new Set(paths)].join(', ') || 'プロパティ参照なし'
+                    : '使用範囲を特定できません'));
+            }
+            if (call.paths === null) details.push('    テストデータ: 型全体を使用');
+        }
+        if (details.length) {
+            const name = method.name + '(' + method.args.map(argument => argument.type + ' ' + argument.name).join(', ') + ')';
+            groups.push([name, ...details].join('\n'));
+        }
+    }
+    showTrackingAnalysis(groups.join('\n\n'), groups.length ? '' : '追跡した戻り値変数はありません');
 }
 
 function normalizeArgumentType(type) {
@@ -988,7 +1038,8 @@ const dependencySources = sourceRegistry({
     prefix: 'dependency',
     storageKey: 'unitgenerater.dependency-sources.v1',
     placeholder: 'public interface IUserRepository { … }',
-    emptyName: '依存先コードを貼り付け'
+    emptyName: '依存先コードを貼り付け',
+    onEdit: refreshTrackingAnalysis
 });
 const heldPropertyStorageKey = 'unitgenerater.held-property-classes.v1';
 const heldProperties = new Map();
@@ -1064,7 +1115,10 @@ const propertySources = sourceRegistry({
     storageKey: 'unitgenerater.property-sources.v1',
     placeholder: 'public class User { public string Name { get; init; } }',
     emptyName: 'プロパティクラスを貼り付け',
-    onEdit: syncMissingPropertyClasses,
+    onEdit() {
+        syncMissingPropertyClasses();
+        refreshTrackingAnalysis();
+    },
     onHold(name, draft) {
         heldProperties.set(name, draft);
         saveHeldProperties();
@@ -1096,11 +1150,15 @@ $('result-mode').onchange = () => {
     $('msg').textContent = '';
     $('analysis-panel').hidden = !showAnalysis;
     if (mode === 'template') renderTemplate();
-    if (showAnalysis && scannedSource !== $('src').value) scan();
+    if (showAnalysis) {
+        if (scannedSource !== $('src').value) scan();
+        else refreshTrackingAnalysis();
+    }
 };
 $('src').oninput = () => {
     if (scannedSource !== $('src').value) {
         showConstructor('', null, '入力が変更されました。「メソッドを抽出」で更新してください。');
+        refreshTrackingAnalysis();
     } else {
         scan();
     }
