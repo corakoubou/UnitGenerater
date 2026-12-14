@@ -743,12 +743,12 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
         });
         return {dependency, factory, context: reserveName('dbContext'), transaction: reserveName('tran'), entities};
     });
-    const setups = calls.map((call, index) => {
+    const setups = calls.map(call => {
         const type = unwrap(call.type);
         const valueName = type ? reserveName('returnData_' + call.name) : '';
         if (type) args.push({type, name: valueName, propertyNames: call.propertyNames});
 
-        const countName = isReturnTest ? '' : reserveName('expectedCallCount' + index);
+        const countName = isReturnTest ? '' : reserveName('expectedCallCount_' + call.name);
         const expectedArguments = isReturnTest ? [] : call.args.map((argument, argumentIndex) => ({
             type: argument.type,
             name: reserveName('expectedArg_' + call.name + '_' + (argument.name?.replace(/^@/, '') ?? (argumentIndex + 1)))
