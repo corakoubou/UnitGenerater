@@ -481,9 +481,63 @@ function propertyValue(type, classes, indent, ancestors = []) {
         + indent + '}';
 }
 
-function generateTest(method, calls, kind, propertyClasses) {
+function repositoryContexts() {
+    const contexts = new Map();
+    if (!cls.endsWith('Repository')) return contexts;
+
+    for (const editor of dependencySources.editors()) {
+        const source = clean(editor.value);
+        for (const declaration of typeDeclarations(source)) {
+            if (declaration[1] !== 'class' || !/:\s*(?:(?:global::)?Microsoft\.EntityFrameworkCore\.)?DbContext\b/.test(declaration[0])) continue;
+            const definition = body(source, declaration.index + declaration[0].length - 1);
+            const sets = [...definition.matchAll(/\b(?:(?:global::)?Microsoft\.EntityFrameworkCore\.)?DbSet\s*<\s*((?:global::)?[\w.@]+)\s*>\s+(@?\w+)\s*(?=\{|=>)/g)]
+                .map(match => ({type: match[1], property: match[2]}));
+            contexts.set(declaration[2], sets);
+        }
+    }
+    return new Map(ctor.flatMap((dependency, index) => {
+        const sets = contexts.get(dependency.type.split(/\.|::/).at(-1));
+        return sets ? [[dependency, {sets, factory: 'CreateTestDbContext' + (index ? index + 1 : '')}]] : [];
+    }));
+}
+
+function accessedContexts(method, contexts) {
+    if (method.static) return [];
+    const members = [...method.body.matchAll(/(?<![\w@.])(?:this\s*\.\s*)?(@?\w+)\s*\??\.\s*(@?\w+)/g)];
+    return [...contexts].flatMap(([dependency, context]) => {
+        const sets = context.sets.filter(set => members.some(member =>
+            dependency.receivers.has(member[1]) && member[2] === set.property
+        ));
+        return sets.length ? [{dependency, factory: context.factory, sets}] : [];
+    });
+}
+
+function indentTestCode(code) {
+    return code.replace(/^(?=\S| +\S)/gm, '    ');
+}
+
+function withDatabaseTransaction(output, database, value, recordForLocals) {
+    const {context, transaction, factory, entities} = database;
+    let setup = entities.map(entity => '        ' + context + '.' + entity.property + '.ExecuteDelete();\n').join('');
+    setup += '        ' + context + '.ChangeTracker.Clear();\n';
+    for (const entity of entities) {
+        if (recordForLocals) {
+            setup += '        var ' + entity.name + ' = ' + recordForLocals + '.' + entity.name + ';\n';
+        }
+        setup += '        ' + context + '.' + entity.property + '.AddRange(' + value(entity.name) + ');\n';
+    }
+    setup += '        ' + context + '.SaveChanges();\n';
+    return '        using var ' + context + ' = ' + factory + '();\n'
+        + '        using IDbContextTransaction ' + transaction + ' = ' + context + '.Database.BeginTransaction();\n'
+        + '        try\n        {\n'
+        + indentTestCode(setup + output)
+        + '        }\n        finally\n        {\n'
+        + '            ' + transaction + '.Rollback();\n        }\n';
+}
+
+function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
     const isReturnTest = kind === 'ReturnValue';
-    const suffix = isReturnTest ? '戻り値テスト' : '呼び出し回数テスト';
+    const suffix = isReturnTest ? '戻り値テスト' : kind === 'CallCount' ? '呼び出し回数テスト' : '実行テスト';
     const display = method.name + 'の' + suffix;
     const name = method.name + '_' + kind + 'Test';
     const usedNames = new Set(['testCase', 'expected', 'actual', 'target', ...ctor.map(dependency => dependency.name.replace(/^@/, '') + 'Mock')]);
@@ -498,6 +552,14 @@ function generateTest(method, calls, kind, propertyClasses) {
         name: reserveName('input_' + argument.name.replace(/^@/, ''))
     }));
     const args = [{type: 'string', name: 'testCase'}, ...inputs];
+    const databases = databaseContexts.map(({dependency, factory, sets}) => {
+        const entities = sets.map(set => {
+            const name = reserveName('insert_' + set.type.split(/\.|::/).at(-1).replace(/^@/, ''));
+            args.push({type: set.type + '[]', name, defaultValue: 'Array.Empty<' + set.type + '>()'});
+            return {...set, name};
+        });
+        return {dependency, factory, context: reserveName('dbContext'), transaction: reserveName('tran'), entities};
+    });
     const setups = calls.map((call, index) => {
         const type = unwrap(call.type);
         const valueName = type ? reserveName('returnData_' + call.name) : '';
@@ -515,7 +577,7 @@ function generateTest(method, calls, kind, propertyClasses) {
 
     const useRecord = $('record-data').checked;
     const valueIndent = useRecord ? '                    ' : '            ';
-    const data = [JSON.stringify(display), ...args.slice(1).map(argument => propertyValue(argument.type, propertyClasses, valueIndent))];
+    const data = [JSON.stringify(display), ...args.slice(1).map(argument => argument.defaultValue ?? propertyValue(argument.type, propertyClasses, valueIndent))];
     const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
     const useMemberData = useRecord || $('data').checked || !canInline;
     const recordName = name + '_DataRecord';
@@ -552,10 +614,11 @@ function generateTest(method, calls, kind, propertyClasses) {
     const useDirectProperties = useRecord && $('direct-record-data').checked;
     const value = name => useDirectProperties ? recordParameter + '.' + name : name;
     const caseValue = useRecord ? recordParameter + '.testCase' : 'testCase';
-    output += '    public ' + (isAsync ? 'async Task ' : 'void ') + name + '(' + signature + ')\n'
+    const methodHeader = '    public ' + (isAsync ? 'async Task ' : 'void ') + name + '(' + signature + ')\n'
         + '    {\n        _output.WriteLine(' + caseValue + ');\n';
-    if (useRecord && !useDirectProperties && args.length > 1) {
-        output += '\n' + args.slice(1).map(argument =>
+    const localArguments = args.slice(1).filter(argument => argument.defaultValue === undefined);
+    if (useRecord && !useDirectProperties && localArguments.length) {
+        output += '\n' + localArguments.map(argument =>
             '        var ' + argument.name + ' = ' + recordParameter + '.' + argument.name + ';\n').join('');
     }
     output += '\n        // モック準備\n';
@@ -575,7 +638,9 @@ function generateTest(method, calls, kind, propertyClasses) {
         output += '        ' + setup + ';\n';
     }
     if (!method.static) {
-        const constructorArgs = ctor.map(dependency => calledDependencies.has(dependency) ? dependency.name + 'Mock.Object' : 'null');
+        const databaseVariables = new Map(databases.map(database => [database.dependency, database.context]));
+        const constructorArgs = ctor.map(dependency => databaseVariables.get(dependency)
+            ?? (calledDependencies.has(dependency) ? dependency.name + 'Mock.Object' : 'null'));
         output += '        var target = new ' + cls + '(' + constructorArgs.join(', ') + ');\n';
     }
     output += '\n        ' + (isReturnTest ? 'var actual = ' : '') + (isAsync ? 'await ' : '')
@@ -594,7 +659,11 @@ function generateTest(method, calls, kind, propertyClasses) {
             }
         }
     }
-    const methodBody = output + '    }\n\n';
+    for (const database of databases.toReversed()) {
+        const recordForLocals = useRecord && !useDirectProperties ? recordParameter : '';
+        output = withDatabaseTransaction(output, database, value, recordForLocals);
+    }
+    const methodBody = methodHeader + output + '    }\n\n';
     return {
         combined: dataDefinition + theory + dataAttribute + methodBody,
         methodCode: theory + (useMemberData ? dataAttribute : '') + methodBody,
@@ -625,20 +694,38 @@ function generate() {
     readDependencySignatures();
     const propertyClasses = readPropertyClasses();
     const selected = [...$('methods').querySelectorAll('input:checked')].map(checkbox => methods[Number(checkbox.value)]);
-    const classHeader = 'using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n\n'
-        + '// TODO: 対象クラスの名前空間を using に追加\npublic class ' + cls + 'Tests\n{\n'
+    const contexts = repositoryContexts();
+    const tests = [];
+    const usedContexts = new Map();
+    for (const method of selected) {
+        const databaseContexts = accessedContexts(method, contexts);
+        const calls = method.static ? [] : dependencyCalls(method).filter(call => !contexts.has(call.dependency));
+        const kinds = [];
+        if ($('ret').checked && unwrap(method.type)) kinds.push('ReturnValue');
+        if ($('count').checked && calls.length) kinds.push('CallCount');
+        if (!kinds.length && databaseContexts.length && !unwrap(method.type) && ($('ret').checked || $('count').checked)) {
+            kinds.push('Execution');
+        }
+        for (const kind of kinds) {
+            for (const context of databaseContexts) usedContexts.set(context.factory, context.dependency.type);
+            tests.push(generateTest(method, kind === 'Execution' ? [] : calls, kind, propertyClasses, databaseContexts));
+        }
+    }
+    const efImports = usedContexts.size ? 'using Microsoft.EntityFrameworkCore;\nusing Microsoft.EntityFrameworkCore.Storage;\n' : '';
+    const classHeader = 'using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n'
+        + efImports + '\n// TODO: 対象クラスの名前空間を using に追加\npublic class ' + cls + 'Tests\n{\n'
         + '    private readonly ITestOutputHelper _output;\n\n'
         + '    public ' + cls + 'Tests(ITestOutputHelper output)\n    {\n        _output = output;\n    }\n\n';
-    const tests = [];
-    for (const method of selected) {
-        const calls = method.static ? [] : dependencyCalls(method);
-        if ($('ret').checked && unwrap(method.type)) tests.push(generateTest(method, calls, 'ReturnValue', propertyClasses));
-        if ($('count').checked && calls.length) tests.push(generateTest(method, calls, 'CallCount', propertyClasses));
-    }
-    const combined = tests.map(test => test.combined).join('');
+    const factories = [...usedContexts].map(([factory, type]) =>
+        '    private ' + type + ' ' + factory + '()\n    {\n'
+        + '        // TODO: リレーショナルプロバイダーを設定したテスト専用 DbContext を作成する。\n'
+        + '        throw new NotImplementedException("テスト専用の DbContext を設定してください。");\n    }\n\n'
+    ).join('');
+    const combined = factories + tests.map(test => test.combined).join('');
     $('out').value = classHeader + combined + '}\n';
     for (const [mode, part] of [['methods', 'combined'], ['method-only', 'methodCode'], ['parameters', 'parameterCode']]) {
-        outputEditor(mode).value = tests.map(test => test[part]).join('').trimEnd() + (tests.length ? '\n' : '');
+        const content = mode === 'methods' ? combined : tests.map(test => test[part]).join('');
+        outputEditor(mode).value = content.trimEnd() + (content ? '\n' : '');
     }
     renderTemplate();
     $('msg').textContent = '';
