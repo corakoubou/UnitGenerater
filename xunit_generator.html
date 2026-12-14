@@ -759,7 +759,7 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
     if (isReturnTest) args.push({type: unwrap(method.type), name: 'expected'});
 
     const useRecord = $('record-data').checked;
-    const valueIndent = useRecord ? '                    ' : '            ';
+    const valueIndent = '            ';
     const data = [JSON.stringify(display), ...args.slice(1).map(argument => argument.defaultValue ?? propertyValue(argument.type, propertyClasses, valueIndent, argument.propertyNames))];
     const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
     const useMemberData = useRecord || $('data').checked || !canInline;
@@ -773,17 +773,26 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
             + args.map(argument => '        ' + propertyModifier + argument.type + ' ' + argument.name + accessors + '\n').join('')
             + '    }\n\n'
         : '';
-    const row = useRecord
-        ? 'new ' + recordName + '\n                {\n'
-            + args.map((argument, index) => '                    ' + argument.name + ' = ' + data[index] + ',\n').join('')
-            + '                }'
-        : data.join(', ');
-    const dataDefinition = useMemberData
-        ? recordDefinition + '    public static IEnumerable<object[]> ' + name + 'Data =>\n'
-            + '        new List<object[]>\n        {\n'
-            + '            new object[] { ' + row + ' } // TODO: テストデータ設定\n'
+    let dataDefinition = '';
+    if (useRecord) {
+        dataDefinition = recordDefinition + '    public static IEnumerable<object[]> ' + name + 'Data()\n'
+            + '    {\n'
+            + '        var baseline = new ' + recordName + '\n        {\n'
+            + args.map((argument, index) => valueIndent + argument.name + ' = ' + data[index] + ',\n').join('')
             + '        };\n\n'
-        : '';
+            + '        var cases = new List<object[]>();\n'
+            + '        cases.Add(new object[] { baseline });\n\n'
+            + '        // ケース追加例: baseline をコピーして、必要なプロパティだけ変更します。\n'
+            + '        // var additionalCase = baseline with { testCase = "追加ケース" };\n'
+            + '        // cases.Add(new object[] { additionalCase });\n\n'
+            + '        return cases;\n'
+            + '    }\n\n';
+    } else if (useMemberData) {
+        dataDefinition = '    public static IEnumerable<object[]> ' + name + 'Data =>\n'
+            + '        new List<object[]>\n        {\n'
+            + '            new object[] { ' + data.join(', ') + ' } // TODO: テストデータ設定\n'
+            + '        };\n\n';
+    }
     const theory = '    [Theory(DisplayName = ' + JSON.stringify(display) + ')]\n';
     const inlineData = data.map(value => value === 'string.Empty' ? '""' : value);
     const dataAttribute = useMemberData ? '    [MemberData(nameof(' + name + 'Data))]\n' : '    [InlineData(' + inlineData.join(', ') + ')]\n';
