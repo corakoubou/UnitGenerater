@@ -418,7 +418,7 @@ function traceReturnProperties(method, start, end, type) {
     const source = method.body;
     const target = localAssignment(source, start);
     if (!target || (asyncType(type) && !target.awaited)) return null;
-    const terminator = source.slice(end + 1).match(/^\s*(?:\.\s*ConfigureAwait\s*\(\s*(?:true|false)\s*\)\s*)?;/);
+    const terminator = source.slice(end + 1).match(/^\s*(?:\.\s*ConfigureAwait\s*\(\s*(?:true|false)\s*\)\s*)?(?:\?\?\s*new\s*(?:(?:global::)?[\w.@]+\s*)?\(\s*\)\s*)?;/);
     if (!terminator) return null;
 
     const aliases = new Map([[target.name, []]]);
