@@ -29,8 +29,8 @@
 <p id="dependency-storage" class="muted" role="status">入力はこのブラウザーに自動保存されます</p>
 </div>
 <div class="dependencies" aria-labelledby="property-heading">
-<div class="dependency-heading"><h3 id="property-heading">プロパティクラス <span class="muted">任意</span></h3><button type="button" class="secondary" id="add-property">＋ クラスを登録</button></div>
-<p class="muted dependency-help">テストデータに使うクラスと、そのプロパティが参照するクラスを登録できます。</p>
+<div class="dependency-heading"><h3 id="property-heading">プロパティクラス <span class="muted">任意</span></h3><button type="button" class="secondary" id="add-property">＋ 型を登録</button></div>
+<p class="muted dependency-help">テストデータやプロパティで使うクラス、record、enum を登録できます。</p>
 <div id="property-list"></div>
 <div id="held-controls" hidden>
 <label><input type="checkbox" id="show-held" checked> 保留中のクラスを表示 <span id="held-count"></span></label>
@@ -79,7 +79,7 @@ function clean(source) {
 }
 function body(s,i){let d=1,j=i+1;for(;j<s.length&&d;j++){if(s[j]==='{')d++;if(s[j]==='}')d--}return s.slice(i+1,j-1)}
 function typeDeclarations(source) {
-    return source.matchAll(/\b(interface|class|record)\s+(?:class\s+|struct\s+)?(@?\w+)[^;{}]*\{/g);
+    return source.matchAll(/\b(interface|class|record|enum)\s+(?:class\s+|struct\s+)?(@?\w+)[^;{}]*\{/g);
 }
 
 function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit, onHold}) {
@@ -198,7 +198,7 @@ function sourceRegistry({prefix, storageKey, placeholder, emptyName, onEdit, onH
             }
             name.textContent = card.dataset.missing
                 ? card.dataset.missing + '（未登録のクラス）'
-                : names.join(' / ') || (editor.value.trim() ? 'クラス・インターフェース名を検出できません' : emptyName);
+                : names.join(' / ') || (editor.value.trim() ? '型名を検出できません' : emptyName);
         }
         editor.oninput = () => {
             updateName();
@@ -414,53 +414,23 @@ function localAssignment(source, end) {
     return hasType || alreadyLocal ? {name: assignment[1], awaited: Boolean(assignment[2])} : null;
 }
 
-function traceReturnProperties(method, start, end, type) {
+function traceReturnProperties(method, start, end, type, properties) {
     const source = method.body;
     const target = localAssignment(source, start);
     if (!target || (asyncType(type) && !target.awaited)) return null;
     const terminator = source.slice(end + 1).match(/^\s*(?:\.\s*ConfigureAwait\s*\(\s*(?:true|false)\s*\)\s*)?(?:\?\?\s*new\s*(?:(?:global::)?[\w.@]+\s*)?\(\s*\)\s*)?;/);
     if (!terminator) return null;
 
-    const aliases = new Map([[target.name, []]]);
-    const result = paths => ({variable: target.name, aliases: [...aliases.keys()].slice(1), paths});
-    const paths = [];
-    const aliasedPaths = [];
-    const tokens = /@?[A-Za-z_]\w*/g;
-    tokens.lastIndex = end + 1 + terminator[0].length;
-    for (let token; (token = tokens.exec(source));) {
-        if (!aliases.has(token[0]) || source.slice(0, token.index).trimEnd().endsWith('.')) continue;
-        const path = [...aliases.get(token[0])];
-        const originalLength = path.length;
-        const member = /\s*(?:!\s*)?\??\.\s*(@?\w+)(?!\w)\s*/y;
-        member.lastIndex = tokens.lastIndex;
-        for (let next; (next = member.exec(source));) {
-            if (/^(?:\(|<[^;{}]+>\s*\()/.test(source.slice(member.lastIndex))) break;
-            path.push(next[1]);
-            tokens.lastIndex = member.lastIndex;
-        }
-        const remaining = source.slice(tokens.lastIndex);
-        if (/^\s*;/.test(remaining)) {
-            const alias = localAssignment(source, token.index);
-            if (alias && !alias.awaited) {
-                if (aliases.has(alias.name)) return result(null);
-                aliases.set(alias.name, path);
-                if (path.length > originalLength) aliasedPaths.push(path);
-                continue;
-            }
-        }
-        if (path.length > originalLength || path.length && !/^\s*=(?!=|>)/.test(remaining)) {
-            paths.push(path);
-        } else if (!/^\s*(?:(?:==|!=)\s*null\b|is\s+(?:not\s+)?null\b)/.test(remaining)) {
-            // Passing, returning, overwriting or invoking a method on the whole value can use any property.
-            return result(null);
-        }
+    const knownProperties = new Set(properties.map(property => property.name.replace(/^@/, '')));
+    const variable = target.name.replace(/^@/, '');
+    const reference = new RegExp('(?<![.\\w@])@?' + variable + '\\b\\s*(?:!\\s*)?\\??\\.\\s*(@?\\w+)', 'g');
+    const remaining = source.slice(end + 1 + terminator[0].length);
+    const names = new Set();
+    for (const [, property] of remaining.matchAll(reference)) {
+        const name = property.replace(/^@/, '');
+        if (knownProperties.has(name)) names.add(name);
     }
-    // Preserve a property assigned to an alias even if the alias is never used.
-    // If the alias is used, its more specific property paths determine the initializer.
-    const observedPaths = [...paths, ...aliasedPaths];
-    return result(paths.concat(aliasedPaths.filter(alias => !observedPaths.some(path =>
-        path.length > alias.length && alias.every((member, index) => member === path[index])
-    ))));
+    return {variable: target.name, propertyNames: names.size ? [...names] : null};
 }
 
 function dependencyCalls(method, propertyClasses) {
@@ -486,15 +456,15 @@ function dependencyCalls(method, propertyClasses) {
             const key = JSON.stringify([name, ...args.map(argument => argument.type)]);
             const type = signature?.type ?? 'undefined';
             const resultType = unwrap(type);
-            const trace = resultType && propertyClasses.has(propertyClassName(resultType))
-                ? traceReturnProperties(method, invocation.index, end, type) : null;
-            const paths = trace?.paths ?? null;
+            const properties = resultType ? propertyClasses.get(propertyClassName(resultType))?.properties : null;
+            const trace = properties?.length ? traceReturnProperties(method, invocation.index, end, type, properties) : null;
+            const propertyNames = trace?.propertyNames ?? null;
             const previous = seen.get(key);
             if (previous) {
-                previous.paths = previous.paths && paths ? [...previous.paths, ...paths] : null;
+                previous.propertyNames = previous.propertyNames && propertyNames ? [...previous.propertyNames, ...propertyNames] : null;
                 if (trace) previous.traces.push(trace);
             } else {
-                const call = {dependency, name, type, args, paths, traces: trace ? [trace] : []};
+                const call = {dependency, name, type, args, propertyNames, traces: trace ? [trace] : []};
                 seen.set(key, call);
                 calls.push(call);
             }
@@ -528,13 +498,9 @@ function refreshTrackingAnalysis() {
             const signature = call.dependency.name + '.' + call.name + '(' + call.args.map(argument => argument.type).join(', ') + ')';
             details.push('  ' + signature + ' → ' + unwrap(call.type));
             for (const trace of call.traces) {
-                const aliases = trace.aliases.length ? '（別名: ' + trace.aliases.join(', ') + '）' : '';
-                const paths = trace.paths?.map(path => path.join('.'));
-                details.push('    ' + trace.variable + aliases + ': ' + (paths
-                    ? [...new Set(paths)].join(', ') || 'プロパティ参照なし'
-                    : '使用範囲を特定できません'));
+                details.push('    ' + trace.variable + ': ' + (trace.propertyNames?.join(', ') ?? '直接参照したプロパティなし'));
             }
-            if (call.paths === null) details.push('    テストデータ: 型全体を使用');
+            if (call.propertyNames === null) details.push('    テストデータ: 型全体を使用');
         }
         if (details.length) {
             const name = method.name + '(' + method.args.map(argument => argument.type + ' ' + argument.name).join(', ') + ')';
@@ -586,6 +552,11 @@ function readPropertyClasses() {
         for (const declaration of typeDeclarations(source)) {
             if (declaration[1] === 'interface') continue;
             const definition = body(source, declaration.index + declaration[0].length - 1);
+            if (declaration[1] === 'enum') {
+                const firstMember = definition.match(/^\s*(?:\[[^\]]*\]\s*)*(@?[A-Za-z_]\w*)/)?.[1];
+                classes.set(declaration[2], {enumMember: firstMember});
+                continue;
+            }
             const members = /[{}]|\bpublic\s+((?:(?:required|virtual|override|new|sealed)\s+)*)((?:global::)?[\w@.]+(?:\s*<[^{};=]+>)?(?:\s*(?:\?|\[,*\]))*)\s+(@?\w+)\s*(?=\{)/g;
             const properties = [];
             let depth = 0;
@@ -608,7 +579,7 @@ function readPropertyClasses() {
                     members.lastIndex = end + 1;
                 }
             }
-            classes.set(declaration[2], properties);
+            classes.set(declaration[2], {properties});
         }
     }
     return classes;
@@ -626,7 +597,7 @@ const builtInPropertyTypes = new Set(
 function syncMissingPropertyClasses() {
     const classes = readPropertyClasses();
     const missing = new Set();
-    for (const properties of classes.values()) {
+    for (const {properties = []} of classes.values()) {
         for (const {type} of properties) {
             for (const [qualified] of type.matchAll(/(?:global::)?@?[A-Za-z_]\w*(?:\.@?[A-Za-z_]\w*)*/g)) {
                 const cleanType = qualified.replace(/^global::/, '');
@@ -650,23 +621,22 @@ function propertyClassName(type) {
     return type.replace(/\?$/, '').trim().split(/\.|::/).at(-1);
 }
 
-function propertyValue(type, classes, indent, paths = null, ancestors = []) {
+function propertyValue(type, classes, indent, propertyNames = null, ancestors = []) {
     const name = propertyClassName(type);
-    const properties = classes.get(name)?.filter(property => property.writable);
+    const info = classes.get(name);
+    const declaredType = type.replace(/\?$/, '').trim();
+    if (info?.enumMember) return declaredType + '.' + info.enumMember;
+    const properties = info?.properties?.filter(property => property.writable);
     if (!properties?.length || ancestors.includes(name)) return val(type);
     const next = [...ancestors, name];
-    const selected = paths ? properties.filter(property =>
-        property.required || paths.some(path => path[0] === property.name)
+    const selected = propertyNames ? properties.filter(property =>
+        property.required || propertyNames.includes(property.name.replace(/^@/, ''))
     ) : properties;
-    if (!selected.length) return 'new ' + type.replace(/\?$/, '').trim() + '()';
+    if (!selected.length) return 'new ' + declaredType + '()';
 
-    return 'new ' + type.replace(/\?$/, '').trim() + '\n' + indent + '{\n'
-        + selected.map(property => {
-            const nested = paths?.filter(path => path[0] === property.name).map(path => path.slice(1));
-            const nestedPaths = nested?.length && nested.every(path => path.length) ? nested : null;
-            return indent + '    ' + property.name + ' = '
-                + propertyValue(property.type, classes, indent + '    ', nestedPaths, next) + ',\n';
-        }).join('')
+    return 'new ' + declaredType + '\n' + indent + '{\n'
+        + selected.map(property => indent + '    ' + property.name + ' = '
+            + propertyValue(property.type, classes, indent + '    ', null, next) + ',\n').join('')
         + indent + '}';
 }
 
@@ -753,7 +723,7 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
     const setups = calls.map((call, index) => {
         const type = unwrap(call.type);
         const valueName = type ? reserveName('returnData_' + call.name) : '';
-        if (type) args.push({type, name: valueName, paths: call.paths});
+        if (type) args.push({type, name: valueName, propertyNames: call.propertyNames});
 
         const countName = isReturnTest ? '' : reserveName('expectedCallCount' + index);
         const expectedArguments = isReturnTest ? [] : call.args.map((argument, argumentIndex) => ({
@@ -767,7 +737,7 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
 
     const useRecord = $('record-data').checked;
     const valueIndent = useRecord ? '                    ' : '            ';
-    const data = [JSON.stringify(display), ...args.slice(1).map(argument => argument.defaultValue ?? propertyValue(argument.type, propertyClasses, valueIndent, argument.paths))];
+    const data = [JSON.stringify(display), ...args.slice(1).map(argument => argument.defaultValue ?? propertyValue(argument.type, propertyClasses, valueIndent, argument.propertyNames))];
     const canInline = args.slice(1).every(argument => /^(string|bool|int|long|short|byte|double|float)$/.test(argument.type));
     const useMemberData = useRecord || $('data').checked || !canInline;
     const recordName = name + '_DataRecord';
@@ -867,6 +837,7 @@ function readDependencySignatures() {
     for (const source of sources) {
         const declarations = clean(source);
         for (const declaration of typeDeclarations(declarations)) {
+            if (declaration[1] === 'enum') continue;
             const definition = body(declarations, declaration.index + declaration[0].length - 1);
             const signatures = [];
             for (const signature of definition.matchAll(/(?:^|[;{}])\s*(?:(?:public|virtual|abstract|override|async|sealed|new|internal|protected|private|static)\s+)*([\w.:<>,?\[\]\s]+?)\s+(\w+)\s*\(/g)) {
