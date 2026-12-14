@@ -442,7 +442,7 @@ const builtInPropertyTypes = new Set(
     ('bool byte sbyte char decimal double float int uint nint nuint long ulong short ushort object string dynamic ' +
      'Boolean Byte SByte Char Decimal Double Single Int16 UInt16 Int32 UInt32 Int64 UInt64 IntPtr UIntPtr Object String ' +
      'DateTime DateTimeOffset DateOnly TimeOnly TimeSpan Guid Uri Type Version Half BigInteger Nullable ' +
-     'Array List IList IReadOnlyList ICollection IReadOnlyCollection IEnumerable IEnumerator HashSet ISet IReadOnlySet ' +
+     'Array DbSet List IList IReadOnlyList ICollection IReadOnlyCollection IEnumerable IEnumerator HashSet ISet IReadOnlySet ' +
      'Dictionary IDictionary IReadOnlyDictionary KeyValuePair Queue Stack Tuple ValueTuple Func Action ' +
      'Lazy Task ValueTask CancellationToken Memory ReadOnlyMemory Span ReadOnlySpan').split(' ')
 );
@@ -485,7 +485,8 @@ function repositoryContexts() {
     const contexts = new Map();
     if (!cls.endsWith('Repository')) return contexts;
 
-    for (const editor of dependencySources.editors()) {
+    const editors = [...dependencySources.editors(), ...propertySources.editors()];
+    for (const editor of editors) {
         const source = clean(editor.value);
         for (const declaration of typeDeclarations(source)) {
             if (declaration[1] !== 'class' || !/:\s*(?:(?:global::)?Microsoft\.EntityFrameworkCore\.)?DbContext\b/.test(declaration[0])) continue;
