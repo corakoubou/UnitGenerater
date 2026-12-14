@@ -778,10 +778,13 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
         dataDefinition = recordDefinition + '    public static IEnumerable<object[]> ' + name + 'Data()\n'
             + '    {\n'
             + '        var baseline = new ' + recordName + '\n        {\n'
-            + args.map((argument, index) => valueIndent + argument.name + ' = ' + data[index] + ',\n').join('')
+            + args.map((argument, index) => valueIndent + argument.name + ' = ' + (index === 0 ? 'string.Empty' : data[index]) + ',\n').join('')
             + '        };\n\n'
             + '        var cases = new List<object[]>();\n'
-            + '        cases.Add(new object[] { baseline });\n\n'
+            + '        var firstCase = baseline with\n        {\n'
+            + '            testCase = ' + data[0] + ',\n'
+            + '        };\n'
+            + '        cases.Add(new object[] { firstCase });\n\n'
             + '        // ケース追加例: baseline をコピーして、必要なプロパティだけ変更します。\n'
             + '        // var additionalCase = baseline with { testCase = "追加ケース" };\n'
             + '        // cases.Add(new object[] { additionalCase });\n\n'
