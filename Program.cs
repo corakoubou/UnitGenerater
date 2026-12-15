@@ -21,7 +21,7 @@ sealed record GenerationRequest(
 sealed record GenerationOptions(
     bool ReturnValue, bool CallCount, bool Json, bool MemberData, bool RecordData,
     bool Required, bool Direct, bool Multiline, bool RecordList, bool Track);
-sealed record Argument(string Type, string Name, string? Default = null, string[]? UsedProperties = null, bool MockReturn = false);
+sealed record Argument(string Type, string Name, string? Default = null, string[]? UsedProperties = null, bool MockReturn = false, string? Usage = null);
 sealed record Dependency(Argument Argument, HashSet<string> Receivers);
 sealed record Signature(string Type, string Name, Argument[] Args);
 sealed record Call(Dependency Dependency, Signature Signature, string[]? UsedProperties, string[] Traces);
@@ -356,7 +356,7 @@ sealed class Generator
             {
                 foreach (var context in contexts) factories[context.Factory] = context.Dependency.Argument.Type;
                 tests.Add(GenerateTest(signature, method.Modifiers.Any(SyntaxKind.StaticKeyword), kind,
-                    kind == "Execution" ? [] : calls, contexts));
+                    kind == "Execution" ? [] : calls, contexts, InputUsage(method)));
             }
         }
 
@@ -374,7 +374,43 @@ sealed class Generator
 
     private static string FinalizeCode(string code) => code.Length == 0 ? "" : code.TrimEnd() + "\n";
 
-    private TestParts GenerateTest(Signature method, bool isStatic, string kind, Call[] calls, Database[] contexts)
+    private string[] InputUsage(MethodDeclarationSyntax method)
+    {
+        var references = method.DescendantNodes().OfType<IdentifierNameSyntax>()
+            .Select(node => (Node: node, Symbol: model.GetSymbolInfo(node).Symbol)).ToArray();
+        return method.ParameterList.Parameters.Select(parameter =>
+        {
+            var symbol = model.GetDeclaredSymbol(parameter);
+            var usage = new HashSet<string>();
+            foreach (var (node, _) in references.Where(reference => symbol is not null &&
+                SymbolEqualityComparer.Default.Equals(reference.Symbol, symbol)))
+            {
+                var conditional = node.Ancestors().Any(parent => parent switch
+                {
+                    IfStatementSyntax branch => branch.Condition.Span.Contains(node.Span),
+                    ConditionalExpressionSyntax branch => branch.Condition.Span.Contains(node.Span),
+                    WhileStatementSyntax branch => branch.Condition.Span.Contains(node.Span),
+                    DoStatementSyntax branch => branch.Condition.Span.Contains(node.Span),
+                    SwitchStatementSyntax branch => branch.Expression.Span.Contains(node.Span),
+                    SwitchExpressionSyntax branch => branch.GoverningExpression.Span.Contains(node.Span),
+                    _ => false
+                });
+                var call = node.Ancestors().Any(parent => parent switch
+                {
+                    ArgumentSyntax argument => argument.Parent?.Parent is InvocationExpressionSyntax or ObjectCreationExpressionSyntax,
+                    InvocationExpressionSyntax invocation => invocation.Expression == node ||
+                        invocation.Expression is MemberAccessExpressionSyntax access && access.Expression == node && access.Name.Identifier.ValueText == "Invoke",
+                    _ => false
+                });
+                if (conditional) usage.Add("条件分岐として使う");
+                if (call) usage.Add("関数に渡す・呼び出す");
+                if (!conditional && !call) usage.Add("値を渡す");
+            }
+            return string.Join(" / ", usage);
+        }).ToArray();
+    }
+
+    private TestParts GenerateTest(Signature method, bool isStatic, string kind, Call[] calls, Database[] contexts, string[] inputUsage)
     {
         var isReturn = kind == "ReturnValue";
         var label = isReturn ? "戻り値テスト" : kind == "CallCount" ? "呼び出し回数テスト" : "実行テスト";
@@ -389,7 +425,7 @@ sealed class Generator
             return result;
         }
 
-        var inputs = method.Args.Select(arg => arg with { Name = Reserve("input_" + arg.Name.TrimStart('@')) }).ToArray();
+        var inputs = method.Args.Select((arg, index) => arg with { Name = Reserve("input_" + arg.Name.TrimStart('@')), Usage = inputUsage[index] }).ToArray();
         var args = new List<Argument> { new("string", "testCase") };
         args.AddRange(inputs);
         var databasePlans = contexts.Select(context =>
@@ -520,8 +556,12 @@ sealed class Generator
         var output = new StringBuilder($"    public record {recordName}\n    {{\n");
         foreach (var arg in args)
         {
-            output.Append($"        public {required}{arg.Type} {arg.Name}{accessors}");
+            var comment = string.IsNullOrEmpty(arg.Usage) ? "" : " // " + arg.Usage;
+            output.Append($"        public {required}{arg.Type} {arg.Name}");
+            if (Options.Multiline) output.Append(comment);
+            output.Append(accessors);
             if (!Options.Required) output.Append($" = {InitialValue(arg, 8)};");
+            if (!Options.Multiline) output.Append(comment);
             output.Append('\n');
         }
         output.Append("    }\n\n");

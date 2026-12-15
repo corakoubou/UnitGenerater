@@ -832,6 +832,43 @@ function withDatabaseTransaction(output, database, value, recordForLocals) {
         + '            ' + transaction + '.Rollback();\n        }\n';
 }
 
+function inputUsage(method) {
+    const source = method.body;
+    const conditions = [];
+    const calls = [];
+    const keywords = new Set(['return', 'throw', 'nameof', 'typeof', 'default', 'sizeof', 'checked', 'unchecked', 'using', 'lock', 'catch', 'for', 'foreach']);
+    for (const match of source.matchAll(/\b([A-Za-z_]\w*)\s*\(/g)) {
+        const open = match.index + match[0].length - 1;
+        const end = matchingDelimiter(source, open);
+        if (end < 0) continue;
+        if (['if', 'while', 'switch'].includes(match[1])) conditions.push([open, end]);
+        else if (!keywords.has(match[1])) calls.push([open, end]);
+    }
+    for (const match of source.matchAll(/(?<!\?)\?(?![?.\[])/g)) {
+        const before = source.slice(0, match.index);
+        const after = source.slice(match.index + 1);
+        if (!/^[^;{}]*:(?!:)/.test(after)) continue;
+        const separators = [...before.matchAll(/[;{},:]|(?<![=!<>])=(?!=|>)/g)];
+        conditions.push([separators.at(-1)?.index ?? -1, match.index]);
+    }
+
+    return method.args.map(argument => {
+        const name = argument.name.replace(/^@/, '');
+        const names = new RegExp('(?<![.\\w@])@?' + name + '\\b', 'g');
+        const usage = new Set();
+        for (const match of source.matchAll(names)) {
+            const index = match.index;
+            const conditional = conditions.some(([start, end]) => index > start && index < end);
+            const passedToCall = calls.some(([start, end]) => index > start && index < end);
+            const invoked = /^\s*(?:\.\s*Invoke\s*)?\(/.test(source.slice(index + match[0].length));
+            if (conditional) usage.add('条件分岐として使う');
+            if (passedToCall || invoked) usage.add('関数に渡す・呼び出す');
+            if (!conditional && !passedToCall && !invoked) usage.add('値を渡す');
+        }
+        return [...usage].join(' / ');
+    });
+}
+
 function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
     const isReturnTest = kind === 'ReturnValue';
     const suffix = isReturnTest ? '戻り値テスト' : kind === 'CallCount' ? '呼び出し回数テスト' : '実行テスト';
@@ -844,9 +881,11 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
         usedNames.add(name);
         return name;
     }
-    const inputs = method.args.map(argument => ({
+    const usage = inputUsage(method);
+    const inputs = method.args.map((argument, index) => ({
         type: argument.type,
-        name: reserveName('input_' + argument.name.replace(/^@/, ''))
+        name: reserveName('input_' + argument.name.replace(/^@/, '')),
+        usage: usage[index]
     }));
     const args = [{type: 'string', name: 'testCase'}, ...inputs];
     const databases = databaseContexts.map(({dependency, factory, sets}) => {
@@ -888,7 +927,11 @@ function generateTest(method, calls, kind, propertyClasses, databaseContexts) {
         ? '    public record ' + recordName + '\n    {\n'
             + args.map((argument, index) => {
                 const initializer = required ? '' : ' = ' + (index === 0 ? 'string.Empty' : data[index]) + ';';
-                return '        ' + propertyModifier + argument.type + ' ' + argument.name + accessors + initializer + '\n';
+                const comment = argument.usage ? ' // ' + argument.usage : '';
+                const declaration = '        ' + propertyModifier + argument.type + ' ' + argument.name;
+                return ($('record-layout').value === 'multiline'
+                    ? declaration + comment + accessors + initializer
+                    : declaration + accessors + initializer + comment) + '\n';
             }).join('')
             + '    }\n\n'
         : '';
