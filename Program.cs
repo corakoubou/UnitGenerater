@@ -28,7 +28,7 @@ sealed record Call(Dependency Dependency, Signature Signature, string[]? UsedPro
 sealed record Property(string Type, string Name, bool Writable, bool Required, string? Initializer);
 sealed record DataType(Property[] Properties, bool CanCreate, string? EnumMember = null);
 sealed record DbSet(string Type, string Name);
-sealed record Database(Dependency Dependency, string Factory, DbSet[] Sets);
+sealed record Database(Dependency Dependency, string Factory, DbSet[] Sets, string? Field);
 sealed record TestParts(string Data, string Method, string Combined);
 sealed record Output(string Code, string Methods, string MethodOnly, string Parameters);
 
@@ -127,7 +127,13 @@ sealed class Generator
                 .Where(pair => pair.Generic?.Identifier.ValueText == "DbSet" && pair.Generic.TypeArgumentList.Arguments.Count == 1)
                 .Select(pair => new DbSet(pair.Generic!.TypeArgumentList.Arguments[0].ToString(), pair.Property.Identifier.Text))
                 .DistinctBy(set => set.Name).ToArray();
-            databases[dependency] = new(dependency, "CreateTestDbContext" + (index == 0 ? "" : (index + 1).ToString()), sets);
+            var fields = target?.Members.OfType<FieldDeclarationSyntax>()
+                .Where(field => !field.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+                    ShortName(field.Declaration.Type.ToString()) == ShortName(dependency.Argument.Type))
+                .SelectMany(field => field.Declaration.Variables)
+                .Select(field => field.Identifier.Text).ToArray() ?? [];
+            var fieldName = fields.FirstOrDefault(dependency.Receivers.Contains) ?? (fields.Length == 1 ? fields[0] : null);
+            databases[dependency] = new(dependency, "CreateTestDbContext" + (index == 0 ? "" : (index + 1).ToString()), sets, fieldName);
         }
     }
 
@@ -355,7 +361,7 @@ sealed class Generator
         if (method.Modifiers.Any(SyntaxKind.StaticKeyword)) return [];
         var accesses = method.DescendantNodes().OfType<MemberAccessExpressionSyntax>().ToArray();
         return databases.Values.Select(database => database with { Sets = database.Sets.Where(set => accesses.Any(access =>
-            access.Name.Identifier.Text == set.Name && Receiver(access.Expression) is { } receiver && database.Dependency.Receivers.Contains(receiver))).ToArray() })
+            access.Name.Identifier.Text == set.Name && Receiver(access.Expression) is { } receiver && (database.Dependency.Receivers.Contains(receiver) || receiver == database.Field))).ToArray() })
             .ToArray();
     }
 
@@ -460,7 +466,7 @@ sealed class Generator
                 args.Add(new(set.Type + "[]", parameter, $"Array.Empty<{set.Type}>()"));
                 return (Set: set, Parameter: parameter);
             }).ToArray();
-            return (Context: context, Variable: Reserve("dbContext"), Transaction: Reserve("tran"), Entities: entities);
+            return (Context: context, Variable: Reserve(context.Field ?? "dbContext"), Transaction: Reserve("tran"), Entities: entities);
         }).ToArray();
         var setups = calls.Select(call =>
         {
