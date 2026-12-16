@@ -20,7 +20,7 @@ sealed record GenerationRequest(
     string Source, string[] Dependencies, string[] PropertyClasses, int[] Selected, GenerationOptions Options);
 sealed record GenerationOptions(
     bool ReturnValue, bool CallCount, bool Json, bool MemberData, bool RecordData,
-    bool Required, bool Direct, bool Multiline, bool RecordList, bool Track);
+    bool Required, bool Direct, bool Multiline, bool RecordList, bool Track, bool InputComments);
 sealed record Argument(string Type, string Name, string? Default = null, string[]? UsedProperties = null, bool MockReturn = false, string? Usage = null, string? EntityType = null);
 sealed record Dependency(Argument Argument, HashSet<string> Receivers);
 sealed record Signature(string Type, string Name, Argument[] Args);
@@ -457,7 +457,7 @@ sealed class Generator
             return result;
         }
 
-        var inputs = method.Args.Select((arg, index) => arg with { Name = Reserve("input_" + arg.Name.TrimStart('@')), Usage = inputUsage[index] }).ToArray();
+        var inputs = method.Args.Select((arg, index) => arg with { Name = Reserve("input_" + arg.Name.TrimStart('@')), Usage = Options.InputComments ? inputUsage[index] : null }).ToArray();
         var args = new List<Argument> { new("string", "testCase") };
         args.AddRange(inputs);
         var databasePlans = contexts.Select(context =>
@@ -495,7 +495,7 @@ sealed class Generator
         var theory = $"    [Theory(DisplayName = {Quote(display)})]\n";
         var attribute = memberData ? $"    [MemberData(nameof({name}Data))]\n" :
             "    [InlineData(" + string.Join(", ", args.Select((arg, index) =>
-                index == 0 ? Quote(display) : arg.Type == "string" ? "\"\"" : SimpleValue(arg.Type))) + ")]\n";
+                index == 0 ? Quote(display) : UsageBlock(arg) + (arg.Type == "string" ? "\"\"" : SimpleValue(arg.Type)))) + ")]\n";
         string Value(string value) => Options.RecordData && Options.Direct ? "testData." + value : value;
         var isAsync = TaskInfo(method.Type).IsTask;
         var methodParameters = Options.RecordData ? recordName + " testData" : string.Join(", ", args.Select(arg => $"{arg.Type} {arg.Name}"));
@@ -571,12 +571,15 @@ sealed class Generator
             theory + (memberData ? attribute : "") + methodBody, data + theory + attribute + methodBody);
     }
 
+    private static string UsageBlock(Argument arg) => string.IsNullOrEmpty(arg.Usage) ? "" : $"/* {arg.Name}: {arg.Usage} */ ";
+    private static string UsageLine(Argument arg) => string.IsNullOrEmpty(arg.Usage) ? "" : " // " + arg.Usage;
+
     private string BuildData(List<Argument> args, string name, string recordName, string display, bool memberData)
     {
         if (!memberData) return "";
         if (!Options.RecordData)
         {
-            var values = new[] { Quote(display) }.Concat(args.Skip(1).Select(arg => DataValue(arg, 12, false)));
+            var values = new[] { Quote(display) }.Concat(args.Skip(1).Select(arg => UsageBlock(arg) + DataValue(arg, 12, false)));
             return $"    public static IEnumerable<object[]> {name}Data =>\n        new List<object[]>\n        {{\n"
                 + "            new object[] { " + string.Join(", ", values) + " } // TODO: テストデータ設定\n        };\n\n";
         }
@@ -587,12 +590,9 @@ sealed class Generator
         var output = new StringBuilder($"    public record {recordName}\n    {{\n");
         foreach (var arg in args)
         {
-            var comment = string.IsNullOrEmpty(arg.Usage) ? "" : " // " + arg.Usage;
             output.Append($"        public {required}{arg.Type} {arg.Name}");
-            if (Options.Multiline) output.Append(comment);
             output.Append(accessors);
             if (!Options.Required) output.Append($" = {InitialValue(arg, 8)};");
-            if (!Options.Multiline) output.Append(comment);
             output.Append('\n');
         }
         output.Append("    }\n\n");
@@ -602,8 +602,8 @@ sealed class Generator
             output.Append($"    public static IEnumerable<object[]> {name}Data =>\n        new List<object[]>\n        {{\n")
                 .Append($"            new object[]\n            {{\n                new {recordName}\n                {{\n")
                 .Append($"                    testCase = {Quote(display)},\n");
-            if (Options.Required)
-                foreach (var arg in args.Skip(1)) output.Append($"                    {arg.Name} = {InitialValue(arg, 20)},\n");
+            foreach (var arg in args.Skip(1).Where(arg => Options.Required || !string.IsNullOrEmpty(arg.Usage)))
+                output.Append($"                    {arg.Name} = {InitialValue(arg, 20)},{UsageLine(arg)}\n");
             return output.Append("                },\n            },\n        };\n\n").ToString();
         }
 
@@ -611,12 +611,16 @@ sealed class Generator
         if (Options.Required)
         {
             output.Append("\n        {\n");
-            foreach (var arg in args) output.Append($"            {arg.Name} = {InitialValue(arg, 12)},\n");
+            foreach (var arg in args) output.Append($"            {arg.Name} = {InitialValue(arg, 12)},{UsageLine(arg)}\n");
             output.Append("        };\n\n");
         }
         else output.Append("();\n\n");
-        return output.Append("        var cases = new List<object[]>();\n")
-            .Append($"        var firstCase = baseline with\n        {{\n            testCase = {Quote(display)},\n        }};\n")
+        output.Append("        var cases = new List<object[]>();\n")
+            .Append($"        var firstCase = baseline with\n        {{\n            testCase = {Quote(display)},\n");
+        if (!Options.Required)
+            foreach (var arg in args.Where(arg => !string.IsNullOrEmpty(arg.Usage)))
+                output.Append($"            {arg.Name} = baseline.{arg.Name},{UsageLine(arg)}\n");
+        return output.Append("        };\n")
             .Append("        cases.Add(new object[] { firstCase });\n\n")
             .Append("        // var additionalCase = baseline with { testCase = \"追加ケース\" };\n")
             .Append("        // cases.Add(new object[] { additionalCase });\n\n        return cases;\n    }\n\n").ToString();
