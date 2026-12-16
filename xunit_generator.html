@@ -1,4 +1,4 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テスト生成</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#code-panel textarea:not(#output-template,#out-template),#constructor-source{height:680px}#constructor-source{white-space:pre}#record-layout{width:auto}#output-template{height:420px}#code-panel #out-template{height:400px}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>xUnit / Moq テストコード生成 v1.0.0</title><style>*{box-sizing:border-box}body{margin:0;background:#111827;color:#e5e7eb;font:14px system-ui}header{padding:20px 24px;border-bottom:1px solid #374151}h1{font-size:22px;margin:0 0 6px}main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:20px}section{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:16px;min-width:0}textarea,select,input[type=text]{background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:5px;padding:10px;width:100%;font:13px Consolas,monospace}textarea{resize:vertical;min-height:160px}#code-panel textarea:not(#output-template,#out-template),#constructor-source{height:680px}#constructor-source{white-space:pre}#record-layout{width:auto}#output-template{height:420px}#code-panel #out-template{height:400px}label[for=result-mode]{margin:0}#result-mode{width:auto}button{background:#2563eb;color:white;border:0;border-radius:5px;padding:10px 16px;cursor:pointer}button.secondary{background:#475569}label{display:block;margin:12px 0 6px}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.muted{color:#a5b4c8;font-size:12px}#methods label{margin:5px 0}#methods{max-height:200px;overflow:auto}h2{font-size:16px;margin-top:0}@media(max-width:850px){main{grid-template-columns:1fr}}
 .dependencies{margin:18px 0;padding:14px 0;border-block:1px solid #374151}
 .dependency-heading,.dependency-card-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .dependency-heading h3{margin:0;font-size:14px}
@@ -22,7 +22,7 @@
 .template-controls{margin-top:12px}
 .template-controls label{margin:0}
 #template-select{width:auto;max-width:100%}
-</style><header><h1>xUnit / Moq テストコード生成</h1><span class="muted">C# ソースからテストのひな形を生成 · ローカル処理</span></header><main><section><h2>01 / ソースコード</h2><label>テスト対象クラス（Service / Repository / ViewModel）</label><textarea id="src" placeholder="public class UserService { ... }"></textarea><div class="dependencies" aria-labelledby="dependency-heading">
+</style><header><h1 id="page-title">xUnit / Moq テストコード生成</h1><span class="muted">C# ソースからテストのひな形を生成 · ローカル処理</span></header><main><section><h2>01 / ソースコード</h2><label>テスト対象クラス（Service / Repository / ViewModel）</label><textarea id="src" placeholder="public class UserService { ... }"></textarea><div class="dependencies" aria-labelledby="dependency-heading">
 <div class="dependency-heading"><h3 id="dependency-heading">依存先コード <span class="muted">任意</span></h3><button type="button" class="secondary" id="add-dependency">＋ 入力欄を追加</button></div>
 <p class="muted dependency-help">コンストラクターで受け取る型のコードを貼り付けてください。型名をクリックすると入力欄を開閉できます。</p>
 <div id="dependency-list"></div>
@@ -59,6 +59,8 @@
 </div>
 <p class="muted">簡易構文解析版。期待値・テストケース・分岐ごとの呼び出し回数は TODO を確認して修正してください。複雑な構文、EF Core、static依存、オーバーロード等は手動調整が必要です。</p></div>
 <div id="analysis-panel" hidden>
+<label>DbContext の検出結果</label>
+<pre id="dbcontext-status" class="muted" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere">未分析</pre>
 <label for="tracked-properties">追跡した変数とプロパティ</label>
 <p id="tracking-status" class="muted" role="status"></p>
 <textarea id="tracked-properties" aria-describedby="tracking-status" readonly spellcheck="false" wrap="off" hidden></textarea>
@@ -318,6 +320,7 @@ function saveCheckboxState(key, value) {
 }
 
 const useCSharp = window.unitGeneraterCSharp === true;
+$('page-title').textContent = document.title;
 let scanRequest = 0;
 let trackingRequest = 0;
 let generationRequest = 0;
@@ -346,7 +349,16 @@ async function requestAnalysis(action, input) {
     return response.json();
 }
 
+function showDatabaseContexts(contexts) {
+    $('dbcontext-status').textContent = contexts.length ? contexts.map(context => {
+        const fields = context.receivers.filter(receiver => receiver !== context.name);
+        return '検出: ' + context.type + ' ' + context.name
+            + (fields.length ? '（フィールド: ' + fields.join(', ') + '）' : '');
+    }).join('\n') : 'Repository のコンストラクターに一致する登録済み DbContext はありません。';
+}
+
 function displayTracking(response) {
+    showDatabaseContexts(response.databaseContexts);
     const message = $('track-return-properties').checked
         ? '追跡した戻り値変数はありません'
         : '「モック戻り値の使用プロパティを追跡」がオフです。';
@@ -563,28 +575,32 @@ function showTrackingAnalysis(text, message) {
 function refreshTrackingAnalysis() {
     if ($('result-mode').value !== 'analysis') return;
     if (scannedSource !== $('src').value) {
+        $('dbcontext-status').textContent = '入力が変更されました。「メソッドを抽出」で更新してください。';
         showTrackingAnalysis('', '入力が変更されました。「メソッドを抽出」で更新してください。');
         return;
     }
 
-    if (!$('track-return-properties').checked) {
-        showTrackingAnalysis('', '「モック戻り値の使用プロパティを追跡」がオフです。');
-        return;
-    }
     if (useCSharp) {
         const id = ++trackingRequest;
         const input = analyzerRequest();
         return requestAnalysis('analyze', input).then(response => {
             if (id === trackingRequest && $('result-mode').value === 'analysis' &&
-                $('track-return-properties').checked && input.source === $('src').value) displayTracking(response);
+                input.source === $('src').value) displayTracking(response);
         }).catch(error => {
-            if (id === trackingRequest && input.source === $('src').value)
-                showTrackingAnalysis('', 'C# 解析に失敗しました（' + error.message + '）');
+            if (id === trackingRequest && input.source === $('src').value) {
+                $('dbcontext-status').textContent = 'C# 解析に失敗しました（' + error.message + '）';
+                showTrackingAnalysis('', $('dbcontext-status').textContent);
+            }
         });
+    }
+    const contexts = repositoryContexts();
+    showDatabaseContexts([...contexts.keys()].map(dependency => ({...dependency, receivers: [...dependency.receivers]})));
+    if (!$('track-return-properties').checked) {
+        showTrackingAnalysis('', '「モック戻り値の使用プロパティを追跡」がオフです。');
+        return;
     }
     readDependencySignatures();
     const propertyClasses = readPropertyClasses();
-    const contexts = repositoryContexts();
     const groups = [];
     for (const method of methods) {
         if (method.static) continue;

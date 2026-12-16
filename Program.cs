@@ -131,6 +131,12 @@ sealed class Generator
                 .Reverse().Select(item => item.Name.ToString()) ?? []),
             Constructor = constructorSpan is { } span ? new { span.Start, End = span.End - 1 } : null,
             ConstructorCount = dependencies.Length,
+            DatabaseContexts = databases.Keys.Select(dependency => new
+            {
+                dependency.Argument.Type,
+                dependency.Argument.Name,
+                dependency.Receivers
+            }),
             Methods = methods.Select(ReadSignature),
             Tracking = Tracking()
         };
