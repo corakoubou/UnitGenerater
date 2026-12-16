@@ -334,13 +334,13 @@ sealed class Generator
             + Indent(indent) + "}";
     }
 
-    private Database[] FindDatabaseAccess(MethodDeclarationSyntax method)
+    private Database[] GetDatabaseContexts(MethodDeclarationSyntax method)
     {
         if (method.Modifiers.Any(SyntaxKind.StaticKeyword)) return [];
         var accesses = method.DescendantNodes().OfType<MemberAccessExpressionSyntax>().ToArray();
         return databases.Values.Select(database => database with { Sets = database.Sets.Where(set => accesses.Any(access =>
             access.Name.Identifier.Text == set.Name && Receiver(access.Expression) is { } receiver && database.Dependency.Receivers.Contains(receiver))).ToArray() })
-            .Where(database => database.Sets.Length > 0).ToArray();
+            .ToArray();
     }
 
     public Output Generate()
@@ -354,7 +354,7 @@ sealed class Generator
             var method = methods[index];
             var signature = ReadSignature(method);
             var calls = FindCalls(method);
-            var contexts = FindDatabaseAccess(method);
+            var contexts = GetDatabaseContexts(method);
             var kinds = new List<string>();
             if (Options.ReturnValue && Unwrap(signature.Type) is not null) kinds.Add("ReturnValue");
             if (Options.CallCount && calls.Length > 0) kinds.Add("CallCount");
@@ -488,13 +488,13 @@ sealed class Generator
             Line("{");
             indent += 4;
             foreach (var (set, _) in entities) Line($"{variable}.{set.Name}.ExecuteDelete();");
-            Line($"{variable}.ChangeTracker.Clear();");
+            if (entities.Length > 0) Line($"{variable}.ChangeTracker.Clear();");
             foreach (var (set, parameter) in entities)
             {
                 if (Options.RecordData && !Options.Direct) Line($"var {parameter} = testData.{parameter};");
                 Line($"{variable}.{set.Name}.AddRange({Value(parameter)});");
             }
-            Line($"{variable}.SaveChanges();");
+            if (entities.Length > 0) Line($"{variable}.SaveChanges();");
         }
         if (Options.RecordData && !Options.Direct)
             foreach (var arg in args.Skip(1).Where(arg => arg.Default is null)) Line($"var {arg.Name} = testData.{arg.Name};");

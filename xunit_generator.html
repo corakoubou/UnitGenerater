@@ -804,19 +804,19 @@ function repositoryContexts() {
         }
     }
     return new Map(ctor.flatMap((dependency, index) => {
-        const sets = contexts.get(dependency.type.split(/\.|::/).at(-1));
+        const sets = contexts.get(propertyClassName(dependency.type));
         return sets ? [[dependency, {sets, factory: 'CreateTestDbContext' + (index ? index + 1 : '')}]] : [];
     }));
 }
 
-function accessedContexts(method, contexts) {
+function contextsForMethod(method, contexts) {
     if (method.static) return [];
     const members = [...method.body.matchAll(/(?<![\w@.])(?:this\s*\.\s*)?(@?\w+)\s*\??\.\s*(@?\w+)/g)];
-    return [...contexts].flatMap(([dependency, context]) => {
+    return [...contexts].map(([dependency, context]) => {
         const sets = context.sets.filter(set => members.some(member =>
             dependency.receivers.has(member[1]) && member[2] === set.property
         ));
-        return sets.length ? [{dependency, factory: context.factory, sets}] : [];
+        return {dependency, factory: context.factory, sets};
     });
 }
 
@@ -827,14 +827,14 @@ function indentTestCode(code) {
 function withDatabaseTransaction(output, database, value, recordForLocals) {
     const {context, transaction, factory, entities} = database;
     let setup = entities.map(entity => '        ' + context + '.' + entity.property + '.ExecuteDelete();\n').join('');
-    setup += '        ' + context + '.ChangeTracker.Clear();\n';
+    if (entities.length) setup += '        ' + context + '.ChangeTracker.Clear();\n';
     for (const entity of entities) {
         if (recordForLocals) {
             setup += '        var ' + entity.name + ' = ' + recordForLocals + '.' + entity.name + ';\n';
         }
         setup += '        ' + context + '.' + entity.property + '.AddRange(' + value(entity.name) + ');\n';
     }
-    setup += '        ' + context + '.SaveChanges();\n';
+    if (entities.length) setup += '        ' + context + '.SaveChanges();\n';
     return '        using var ' + context + ' = ' + factory + '();\n'
         + '        using IDbContextTransaction ' + transaction + ' = ' + context + '.Database.BeginTransaction();\n'
         + '        try\n        {\n'
@@ -1081,7 +1081,7 @@ function generate() {
     const tests = [];
     const usedContexts = new Map();
     for (const method of selected) {
-        const databaseContexts = accessedContexts(method, contexts);
+        const databaseContexts = contextsForMethod(method, contexts);
         const calls = method.static ? [] : dependencyCalls(method, propertyClasses).filter(call => !contexts.has(call.dependency));
         const kinds = [];
         if ($('ret').checked && unwrap(method.type)) kinds.push('ReturnValue');
