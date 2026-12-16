@@ -468,7 +468,7 @@ sealed class Generator
                 args.Add(new(set.Type + "[]", parameter, EntityType: set.Type));
                 return (Set: set, Parameter: parameter);
             }).ToArray();
-            return (Context: context, Variable: "this." + (context.Field ?? "dbContext"), Transaction: Reserve("tran"), Entities: entities);
+            return (Context: context, Variable: context.Field ?? "dbContext", Transaction: Reserve("tran"), Entities: entities);
         }).ToArray();
         var setups = calls.Select(call =>
         {
