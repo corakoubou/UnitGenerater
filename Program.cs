@@ -96,7 +96,15 @@ sealed class Generator
             }
         }
 
-        if (!ClassName.EndsWith("Repository", StringComparison.Ordinal)) return;
+        var implementsRepository = target?.BaseList?.Types.Any(parent =>
+        {
+            var name = ShortName(parent.Type.ToString());
+            if (!name.EndsWith("Repository", StringComparison.Ordinal)) return false;
+            var symbol = model.GetTypeInfo(parent.Type).Type;
+            return symbol?.TypeKind == TypeKind.Interface ||
+                (symbol?.TypeKind is null or TypeKind.Error && name.Length > 1 && name[0] == 'I' && char.IsUpper(name[1]));
+        }) == true;
+        if (!ClassName.EndsWith("Repository", StringComparison.Ordinal) && !implementsRepository) return;
         var contextTypes = dependencyTypes.Concat(propertyTrees.SelectMany(tree =>
             tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())).ToArray();
         for (var index = 0; index < dependencies.Length; index++)

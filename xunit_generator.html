@@ -779,9 +779,20 @@ function testDataValue(argument, classes, indent, useRecord) {
 
 function repositoryContexts() {
     const contexts = new Map();
-    if (!cls.endsWith('Repository')) return contexts;
-
     const editors = [...dependencySources.editors(), ...propertySources.editors()];
+    if (!cls.endsWith('Repository')) {
+        const source = clean($('src').value);
+        const target = [...typeDeclarations(source)].find(declaration => declaration[1] === 'class' && declaration[2] === cls);
+        const inheritedTypes = target?.[0].match(/(?<!:):(?!:)\s*([\s\S]*?)\s*(?:\bwhere\b|\{)/)?.[1] ?? '';
+        const declaredTypes = new Map([source, ...editors.map(editor => clean(editor.value))].flatMap(text =>
+            [...typeDeclarations(text)].map(declaration => [declaration[2], declaration[1]])));
+        const implementsRepository = split(inheritedTypes).some(type => {
+            const name = propertyClassName(type.split('<')[0]);
+            return name.endsWith('Repository') && (declaredTypes.get(name) === 'interface' ||
+                (!declaredTypes.has(name) && /^I[A-Z]/.test(name)));
+        });
+        if (!implementsRepository) return contexts;
+    }
     for (const editor of editors) {
         const source = clean(editor.value);
         for (const declaration of typeDeclarations(source)) {
