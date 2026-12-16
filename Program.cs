@@ -21,14 +21,14 @@ sealed record GenerationRequest(
 sealed record GenerationOptions(
     bool ReturnValue, bool CallCount, bool Json, bool MemberData, bool RecordData,
     bool Required, bool Direct, bool Multiline, bool RecordList, bool Track);
-sealed record Argument(string Type, string Name, string? Default = null, string[]? UsedProperties = null, bool MockReturn = false, string? Usage = null);
+sealed record Argument(string Type, string Name, string? Default = null, string[]? UsedProperties = null, bool MockReturn = false, string? Usage = null, string? EntityType = null);
 sealed record Dependency(Argument Argument, HashSet<string> Receivers);
 sealed record Signature(string Type, string Name, Argument[] Args);
 sealed record Call(Dependency Dependency, Signature Signature, string[]? UsedProperties, string[] Traces);
 sealed record Property(string Type, string Name, bool Writable, bool Required, string? Initializer);
 sealed record DataType(Property[] Properties, bool CanCreate, string? EnumMember = null);
 sealed record DbSet(string Type, string Name);
-sealed record Database(Dependency Dependency, string Factory, DbSet[] Sets, string? Field);
+sealed record Database(Dependency Dependency, DbSet[] Sets, string? Field);
 sealed record TestParts(string Data, string Method, string Combined);
 sealed record Output(string Code, string Methods, string MethodOnly, string Parameters);
 
@@ -133,7 +133,7 @@ sealed class Generator
                 .SelectMany(field => field.Declaration.Variables)
                 .Select(field => field.Identifier.Text).ToArray() ?? [];
             var fieldName = fields.FirstOrDefault(dependency.Receivers.Contains) ?? (fields.Length == 1 ? fields[0] : null);
-            databases[dependency] = new(dependency, "CreateTestDbContext" + (index == 0 ? "" : (index + 1).ToString()), sets, fieldName);
+            databases[dependency] = new(dependency, sets, fieldName);
         }
     }
 
@@ -339,6 +339,10 @@ sealed class Generator
     private string DataValue(Argument argument, int indent, bool record, HashSet<string>? ancestors = null)
     {
         if (argument.Default is not null) return argument.Default;
+        if (argument.EntityType is { } entityType)
+            return dataTypes.TryGetValue(ShortName(entityType), out var entity) && entity.CanCreate
+                ? $"new {entityType}[] {{ {DataValue(new(entityType, argument.Name), indent, false)} }}"
+                : $"Array.Empty<{entityType}>()";
         var type = argument.Type;
         var name = ShortName(type);
         if (!dataTypes.TryGetValue(name, out var info) || ancestors?.Contains(name) == true) return SimpleValue(type);
@@ -369,7 +373,7 @@ sealed class Generator
     {
         if (target is null) return new("", "", "", "");
         var tests = new List<TestParts>();
-        var factories = new Dictionary<string, string>();
+        var usesDatabase = false;
         foreach (var index in request.Selected.Distinct())
         {
             if (index < 0 || index >= methods.Length) continue;
@@ -384,20 +388,18 @@ sealed class Generator
                 kinds.Add("Execution");
             foreach (var kind in kinds)
             {
-                foreach (var context in contexts) factories[context.Factory] = context.Dependency.Argument.Type;
+                usesDatabase |= contexts.Length > 0;
                 tests.Add(GenerateTest(signature, method.Modifiers.Any(SyntaxKind.StaticKeyword), kind,
                     kind == "Execution" ? [] : calls, contexts, InputUsage(method)));
             }
         }
 
         var code = new StringBuilder("using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nusing System.Text.Json;\nusing Xunit;\nusing Xunit.Abstractions;\nusing Moq;\n");
-        if (factories.Count > 0) code.Append("using Microsoft.EntityFrameworkCore;\nusing Microsoft.EntityFrameworkCore.Storage;\n");
+        if (usesDatabase) code.Append("using Microsoft.EntityFrameworkCore;\nusing Microsoft.EntityFrameworkCore.Storage;\n");
         var testClass = ClassName.TrimStart('@') + "Tests";
         code.Append($"\n// TODO: 対象クラスの名前空間を using に追加\npublic class {testClass}\n{{\n")
             .Append($"    private readonly ITestOutputHelper _output;\n\n    public {testClass}(ITestOutputHelper output)\n    {{\n        _output = output;\n    }}\n\n");
-        var factoryCode = string.Concat(factories.Select(pair =>
-            $"    private {pair.Value} {pair.Key}()\n    {{\n        // TODO: テスト専用のリレーショナル DB を設定する。\n        throw new NotImplementedException();\n    }}\n\n"));
-        var combined = factoryCode + string.Concat(tests.Select(test => test.Combined));
+        var combined = string.Concat(tests.Select(test => test.Combined));
         return new(code.Append(combined).Append("}\n").ToString(), FinalizeCode(combined),
             FinalizeCode(string.Concat(tests.Select(test => test.Method))), FinalizeCode(string.Concat(tests.Select(test => test.Data))));
     }
@@ -463,10 +465,10 @@ sealed class Generator
             var entities = context.Sets.Select(set =>
             {
                 var parameter = Reserve("insert_" + ShortName(set.Type));
-                args.Add(new(set.Type + "[]", parameter, $"Array.Empty<{set.Type}>()"));
+                args.Add(new(set.Type + "[]", parameter, EntityType: set.Type));
                 return (Set: set, Parameter: parameter);
             }).ToArray();
-            return (Context: context, Variable: Reserve(context.Field ?? "dbContext"), Transaction: Reserve("tran"), Entities: entities);
+            return (Context: context, Variable: "this." + (context.Field ?? "dbContext"), Transaction: Reserve("tran"), Entities: entities);
         }).ToArray();
         var setups = calls.Select(call =>
         {
@@ -504,7 +506,6 @@ sealed class Generator
 
         foreach (var (context, variable, transaction, entities) in databasePlans)
         {
-            Line($"using var {variable} = {context.Factory}();");
             Line($"using IDbContextTransaction {transaction} = {variable}.Database.BeginTransaction();");
             Line("try");
             Line("{");
@@ -519,7 +520,7 @@ sealed class Generator
             if (entities.Length > 0) Line($"{variable}.SaveChanges();");
         }
         if (Options.RecordData && !Options.Direct)
-            foreach (var arg in args.Skip(1).Where(arg => arg.Default is null)) Line($"var {arg.Name} = testData.{arg.Name};");
+            foreach (var arg in args.Skip(1).Where(arg => arg.EntityType is null)) Line($"var {arg.Name} = testData.{arg.Name};");
         Line();
         Line("// モック準備");
         var used = calls.Select(call => call.Dependency).ToHashSet();
