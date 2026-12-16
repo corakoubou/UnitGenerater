@@ -809,14 +809,32 @@ function repositoryContexts() {
         });
         if (!implementsRepository) return contexts;
     }
+    const classes = new Map();
     for (const editor of editors) {
         const source = clean(editor.value);
         for (const declaration of typeDeclarations(source)) {
-            if (declaration[1] !== 'class' || !/:\s*(?:(?:global::)?Microsoft\.EntityFrameworkCore\.)?DbContext\b/.test(declaration[0])) continue;
+            if (declaration[1] !== 'class') continue;
+            const parent = declaration[0].match(/(?<!:):(?!:)\s*([\s\S]*?)\s*(?:\bwhere\b|\{)/)?.[1] ?? '';
+            const baseType = split(parent)[0]?.split('<')[0] ?? '';
             const definition = body(source, declaration.index + declaration[0].length - 1);
             const sets = [...definition.matchAll(/\b(?:(?:global::)?Microsoft\.EntityFrameworkCore\.)?DbSet\s*<\s*((?:global::)?[\w.@]+)\s*>\s+(@?\w+)\s*(?=\{|=>)/g)]
                 .map(match => ({type: match[1], property: match[2]}));
-            contexts.set(declaration[2], sets);
+            classes.set(declaration[2], {parent: propertyClassName(baseType), sets});
+        }
+    }
+    for (const name of classes.keys()) {
+        let current = name;
+        const visited = new Set();
+        const sets = new Map();
+        while (classes.has(current) && !visited.has(current)) {
+            visited.add(current);
+            const entry = classes.get(current);
+            for (const set of entry.sets) if (!sets.has(set.property)) sets.set(set.property, set);
+            if (entry.parent === 'DbContext') {
+                contexts.set(name, [...sets.values()]);
+                break;
+            }
+            current = entry.parent;
         }
     }
     return new Map(ctor.flatMap((dependency, index) => {

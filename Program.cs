@@ -110,13 +110,23 @@ sealed class Generator
         for (var index = 0; index < dependencies.Length; index++)
         {
             var dependency = dependencies[index];
-            var context = contextTypes.LastOrDefault(type => type.Identifier.ValueText == ShortName(dependency.Argument.Type)
-                && type.BaseList?.Types.Any(parent => ShortName(parent.Type.ToString()) == "DbContext") == true);
-            if (context is null) continue;
-            var sets = context.Members.OfType<PropertyDeclarationSyntax>()
+            var name = ShortName(dependency.Argument.Type);
+            var visited = new HashSet<string>();
+            var chain = new List<TypeDeclarationSyntax>();
+            while (name != "DbContext" && visited.Add(name))
+            {
+                var context = contextTypes.LastOrDefault(type => type is ClassDeclarationSyntax &&
+                    type.Identifier.ValueText == name);
+                if (context?.BaseList?.Types.FirstOrDefault() is not { } parent) break;
+                chain.Add(context);
+                name = ShortName(parent.Type.ToString());
+            }
+            if (name != "DbContext" || chain.Count == 0) continue;
+            var sets = chain.SelectMany(context => context.Members.OfType<PropertyDeclarationSyntax>())
                 .Select(property => (Property: property, Generic: RightmostName(property.Type) as GenericNameSyntax))
                 .Where(pair => pair.Generic?.Identifier.ValueText == "DbSet" && pair.Generic.TypeArgumentList.Arguments.Count == 1)
-                .Select(pair => new DbSet(pair.Generic!.TypeArgumentList.Arguments[0].ToString(), pair.Property.Identifier.Text)).ToArray();
+                .Select(pair => new DbSet(pair.Generic!.TypeArgumentList.Arguments[0].ToString(), pair.Property.Identifier.Text))
+                .DistinctBy(set => set.Name).ToArray();
             databases[dependency] = new(dependency, "CreateTestDbContext" + (index == 0 ? "" : (index + 1).ToString()), sets);
         }
     }
